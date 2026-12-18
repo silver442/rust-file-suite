@@ -20,14 +20,15 @@ pub struct ReadStats {
 }
 
 /// Lee `path` en solo lectura, chunk a chunk, y entrega cada uno al callback
-/// junto con su offset absoluto dentro del origen.
+/// junto con su offset absoluto dentro del origen. Si el callback devuelve
+/// `Err`, la lectura se detiene y el error se propaga al llamador.
 ///
 /// Ownership: esta función es dueña del buffer; el callback solo recibe un
 /// préstamo inmutable (`&[u8]`) válido durante esa llamada. Así se reutiliza
 /// un único buffer de 1 MiB para todo el archivo.
 pub fn read_chunks<F>(path: &Path, mut on_chunk: F) -> io::Result<ReadStats>
 where
-    F: FnMut(u64, &[u8]),
+    F: FnMut(u64, &[u8]) -> io::Result<()>,
 {
     // `File::open` abre siempre en modo solo lectura.
     let mut file = File::open(path)?;
@@ -41,7 +42,7 @@ where
         }
         // `&buf[..n]` es un slice: una vista de solo los `n` bytes válidos
         // (el último chunk puede ser más corto que CHUNK_SIZE).
-        on_chunk(stats.bytes, &buf[..n]);
+        on_chunk(stats.bytes, &buf[..n])?;
         stats.blocks += 1;
         stats.bytes += n as u64;
         if n < buf.len() {

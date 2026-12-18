@@ -1,12 +1,15 @@
-//! Binario auxiliar: genera `test_data/test.img` (10 MiB) con regiones de
-//! ceros y ruido, e incrusta los archivos de `test_data/samples/` en offsets
-//! alineados a 512 bytes. Uso: `cargo run --bin make_test_img`
+//! Binario auxiliar: genera `test_data/test.img` con regiones de ceros y
+//! ruido, e incrusta los archivos de `test_data/samples/` en offsets
+//! alineados a 512 bytes. El tamaño se calcula según el peso de las muestras
+//! más un margen de ruido. Uso: `cargo run --bin make_test_img`
 
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-const IMG_SIZE: usize = 10 * 1024 * 1024;
+const MIB: usize = 1024 * 1024;
+const MIN_SIZE: usize = 10 * MIB;
+const NOISE_MARGIN: usize = 8 * MIB; // espacio extra solo para ceros/ruido
 const SECTOR: usize = 512;
 const REGION: usize = 256 * 1024; // alterna ceros / ruido cada 256 KiB
 const START: usize = 64 * 1024; // primer archivo a partir de 64 KiB
@@ -39,8 +42,24 @@ fn main() -> io::Result<()> {
     let samples_dir = root.join("samples");
     let out_path = root.join("test.img");
 
-    // 1) Relleno: regiones pares con ceros, impares con ruido.
-    let mut img = vec![0u8; IMG_SIZE];
+    // 1) Lista de muestras ordenada por nombre (resultado reproducible).
+    let mut samples: Vec<PathBuf> = fs::read_dir(&samples_dir)?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<io::Result<_>>()?;
+    samples.retain(|p| p.is_file());
+    samples.sort();
+
+    // 2) Tamaño: lo que ocupan las muestras con su alineación y separación,
+    //    más el margen de ruido, redondeado a MiB (=> múltiplo de 4096).
+    let mut needed = START;
+    for path in &samples {
+        let len = fs::metadata(path)?.len() as usize;
+        needed = align_up(needed, SECTOR) + len + GAP;
+    }
+    let img_size = align_up(needed + NOISE_MARGIN, MIB).max(MIN_SIZE);
+
+    // 3) Relleno: regiones pares con ceros, impares con ruido.
+    let mut img = vec![0u8; img_size];
     let mut rng = XorShift64(SEED);
     for (i, region) in img.chunks_mut(REGION).enumerate() {
         if i % 2 == 1 {
@@ -53,14 +72,7 @@ fn main() -> io::Result<()> {
         }
     }
 
-    // 2) Lista de muestras ordenada por nombre (resultado reproducible).
-    let mut samples: Vec<PathBuf> = fs::read_dir(&samples_dir)?
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<io::Result<_>>()?;
-    samples.retain(|p| p.is_file());
-    samples.sort();
-
-    // 3) Incrustar cada archivo en un offset alineado a 512.
+    // 4) Incrustar cada archivo en un offset alineado a 512.
     println!(
         "{:<45} {:>10} {:>10} {:>9} {:>10} {:>8}",
         "archivo", "offset", "offset_hex", "tamaño", "fin", "LBA"
@@ -71,7 +83,7 @@ fn main() -> io::Result<()> {
         let offset = align_up(cursor, SECTOR);
         let end = offset + data.len();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if end > IMG_SIZE {
+        if end > img_size {
             return Err(io::Error::other(format!(
                 "{name} ({} bytes) no cabe en la imagen a partir del offset {offset}",
                 data.len()
@@ -90,7 +102,7 @@ fn main() -> io::Result<()> {
         cursor = end + GAP;
     }
 
-    // 4) Escribir la imagen (nunca se modifica `samples/`).
+    // 5) Escribir la imagen (nunca se modifica `samples/`).
     fs::create_dir_all(&root)?;
     fs::write(&out_path, &img)?;
     println!("\nImagen escrita: {} ({} bytes)", out_path.display(), img.len());
