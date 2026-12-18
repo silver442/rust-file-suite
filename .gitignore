@@ -1,0 +1,6 @@
+/target
+*.img
+*.dd
+*.raw
+/recovered/
+/test_data/
