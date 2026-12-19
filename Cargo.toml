@@ -5,6 +5,8 @@ edition = "2024"
 default-run = "usb_recovery"
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+sha2 = "0.11.3"
 
 # Solo se compila en Windows: acceso a IOCTL de disco con las features mínimas.
 [target.'cfg(windows)'.dependencies]

@@ -1,8 +1,12 @@
 //! Firmas (magic numbers) de los formatos que sabemos recuperar.
 
+use crate::mp4::validate_mp4;
+
 /// Tamaño máximo por defecto de un archivo recuperado (límite de seguridad
 /// para no escribir basura indefinidamente si el footer nunca aparece).
 const MAX_20_MIB: u64 = 20 * 1024 * 1024;
+/// Los videos son mucho más grandes: límite propio para MP4.
+const MAX_512_MIB: u64 = 512 * 1024 * 1024;
 
 /// Resultado de validar la cabecera de un candidato.
 #[derive(Debug, PartialEq, Eq)]
@@ -16,6 +20,22 @@ pub enum HeaderCheck {
     NeedMore,
 }
 
+/// Cómo se detecta el final de un archivo. Las variantes de un `enum`
+/// pueden tener campos con nombre, como un struct.
+#[derive(Debug)]
+pub enum End {
+    /// Termina en `footer`. Si `trailing_eol` es `true`, tras el footer se
+    /// incluye un fin de línea opcional (`\r\n`, `\n` o `\r`): PDF lo permite
+    /// tras `%%EOF` y muchos lo traen.
+    Footer {
+        footer: &'static [u8],
+        trailing_eol: bool,
+    },
+    /// Sin footer: se recorren boxes ISOBMFF hasta el primer bloque que no
+    /// sea un box válido (ver `mp4.rs`).
+    Boxes,
+}
+
 /// Describe un formato: cómo empieza, cómo termina y cuánto puede medir.
 ///
 /// `&'static [u8]` es un slice que vive durante todo el programa: los bytes
@@ -25,11 +45,11 @@ pub struct Signature {
     pub name: &'static str,
     pub ext: &'static str,
     pub header: &'static [u8],
-    pub footer: &'static [u8],
+    /// Posición del `header` dentro del archivo. Casi siempre 0; en MP4 el
+    /// `ftyp` va en +4, tras el tamaño del box.
+    pub header_offset: usize,
+    pub end: End,
     pub max_size: u64,
-    /// Si es `true`, tras el footer se incluye un fin de línea opcional
-    /// (`\r\n`, `\n` o `\r`). PDF lo permite tras `%%EOF` y muchos lo traen.
-    pub trailing_eol: bool,
     /// Validación estructural opcional. Recibe los bytes desde el header.
     /// `fn(...) -> ...` es un puntero a función: se guarda como un dato más.
     pub validate: Option<fn(&[u8]) -> HeaderCheck>,
@@ -40,39 +60,59 @@ pub const SIGNATURES: &[Signature] = &[
         name: "PNG",
         ext: "png",
         header: &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
+        header_offset: 0,
         // Chunk IEND + su CRC fijo.
-        footer: &[0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82],
+        end: End::Footer {
+            footer: &[0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82],
+            trailing_eol: false,
+        },
         max_size: MAX_20_MIB,
-        trailing_eol: false,
         validate: None,
     },
     Signature {
         name: "JPEG",
         ext: "jpg",
         header: &[0xFF, 0xD8, 0xFF],
+        header_offset: 0,
         // Se busca solo tras el Start of Scan (ver `validate_jpeg`): dentro de
         // los datos comprimidos un 0xFF real va seguido de 0x00, así que el
         // primer FF D9 ahí es el final de la imagen principal.
-        footer: &[0xFF, 0xD9],
+        end: End::Footer {
+            footer: &[0xFF, 0xD9],
+            trailing_eol: false,
+        },
         max_size: MAX_20_MIB,
-        trailing_eol: false,
         validate: Some(validate_jpeg),
     },
     Signature {
         name: "PDF",
         ext: "pdf",
         header: b"%PDF-", // 25 50 44 46 2D
-        footer: b"%%EOF", // 25 25 45 4F 46
+        header_offset: 0,
+        end: End::Footer {
+            footer: b"%%EOF", // 25 25 45 4F 46
+            trailing_eol: true,
+        },
         max_size: MAX_20_MIB,
-        trailing_eol: true,
         validate: None,
+    },
+    Signature {
+        name: "MP4",
+        ext: "mp4",
+        header: b"ftyp",
+        header_offset: 4,
+        end: End::Boxes,
+        max_size: MAX_512_MIB,
+        validate: Some(validate_mp4),
     },
 ];
 
-/// Longitud del header más largo: determina cuántos bytes hay que arrastrar
-/// entre chunks para no perder un header partido en la frontera.
-pub fn max_header_len() -> usize {
-    SIGNATURES.iter().map(|s| s.header.len()).max().unwrap_or(1)
+/// Busca un formato por extensión o nombre, sin distinguir mayúsculas
+/// (`jpg`, `JPEG`, `mp4`...).
+pub fn find_signature(name: &str) -> Option<&'static Signature> {
+    SIGNATURES
+        .iter()
+        .find(|s| s.ext.eq_ignore_ascii_case(name) || s.name.eq_ignore_ascii_case(name))
 }
 
 /// Límite de bytes de segmentos antes del SOS. Muy por encima de lo normal

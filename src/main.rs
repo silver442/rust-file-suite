@@ -1,28 +1,26 @@
 mod carver;
+mod cli;
 mod device;
+mod mp4;
 mod progress;
 mod reader;
 mod signatures;
 
-use std::path::Path;
 use std::process::ExitCode;
 
+use clap::Parser;
+
 use carver::Carver;
+use cli::Cli;
 use progress::Progress;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
-    let [_, source, out_dir] = args.as_slice() else {
-        eprintln!("Uso: usb_recovery <origen> <carpeta_salida>");
-        eprintln!(
-            r"  <origen>: imagen (test.img), unidad (F: o \.\F:) o disco (\.\PhysicalDrive2)"
-        );
-        eprintln!("  Los discos (y a veces las unidades) requieren ejecutar como Administrador.");
-        return ExitCode::FAILURE;
-    };
+    // `parse` muestra la ayuda o el error de uso y sale si los argumentos no
+    // son válidos; si vuelve, `cli` ya está tipado y validado.
+    let cli = Cli::parse();
 
     // `Result` obliga a tratar el error: `match` separa el caso Ok del Err.
-    match run(source, Path::new(out_dir)) {
+    match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Error: {e}");
@@ -31,14 +29,16 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(source: &str, out_dir: &Path) -> std::io::Result<()> {
-    let src = device::parse_source(source);
+fn run(cli: &Cli) -> std::io::Result<()> {
+    let config = cli.config().map_err(std::io::Error::other)?;
+    let dry_run = config.dry_run;
+    let src = device::parse_source(&cli.source);
     // Regla 2 antes de tocar nada: ni siquiera se abre el origen si el
     // destino está en la misma unidad o disco físico.
-    device::validate_output(&src, out_dir)?;
+    device::validate_output(&src, &cli.out_dir)?;
     let (file, len) = device::open_source(&src)?;
 
-    let mut carver = Carver::new(out_dir)?;
+    let mut carver = Carver::new(&cli.out_dir, config)?;
     let mut progress = Progress::new(Some(len));
     // El closure toma prestados `carver` y `progress` de forma mutable (&mut)
     // durante la lectura; cualquier `Err` que devuelva detiene `read_chunks`.
@@ -53,18 +53,22 @@ fn run(source: &str, out_dir: &Path) -> std::io::Result<()> {
     let stats = result.map_err(|e| device::explain(e, &src))?;
     let report = carver.finish()?;
 
+    let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
     println!("Origen:         {}", src.path().display());
     println!("Bloques leídos: {}", stats.blocks);
+    println!("Bytes leídos:   {} ({:.2} MiB)", stats.bytes, mib(stats.bytes));
+
+    let total: u64 = report.recovered.iter().map(|r| r.size).sum();
+    let verb = if dry_run { "Se recuperarían" } else { "Recuperados" };
     println!(
-        "Bytes leídos:   {} ({:.2} MiB)",
-        stats.bytes,
-        stats.bytes as f64 / (1024.0 * 1024.0)
-    );
-    println!(
-        "\nRecuperados: {} (descartados: {}, headers rechazados: {})",
+        "\n{verb}: {} ({:.2} MiB) | descartados: {}, headers rechazados: {}, \
+         duplicados: {}, bajo --min-size: {}",
         report.recovered.len(),
+        mib(total),
         report.discarded,
-        report.rejected
+        report.rejected,
+        report.duplicates,
+        report.too_small
     );
     for r in &report.recovered {
         println!(
@@ -75,6 +79,9 @@ fn run(source: &str, out_dir: &Path) -> std::io::Result<()> {
             r.size,
             r.path.display()
         );
+    }
+    if dry_run {
+        println!("\n--dry-run: no se creó ni escribió nada en disco.");
     }
     Ok(())
 }
