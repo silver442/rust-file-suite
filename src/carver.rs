@@ -12,7 +12,7 @@ use std::io::{self, BufWriter, Write};
 use std::mem;
 use std::path::{Path, PathBuf};
 
-use crate::signatures::{max_header_len, HeaderCheck, Signature, SIGNATURES};
+use crate::signatures::{HeaderCheck, SIGNATURES, Signature, max_header_len};
 
 /// Un archivo recuperado con éxito.
 #[derive(Debug)]
@@ -98,6 +98,11 @@ impl Carver {
         let base = offset - buf.len() as u64;
         buf.extend_from_slice(chunk);
         self.scan(&buf, base, false)
+    }
+
+    /// Archivos recuperados hasta ahora (para el reporte de progreso).
+    pub fn recovered_count(&self) -> usize {
+        self.recovered.len()
     }
 
     /// Termina el flujo (EOF): resuelve lo pendiente en `carry` y descarta un
@@ -248,13 +253,24 @@ impl Carver {
 
     /// Footer encontrado: cerrar y renombrar a `NNNN_0xOFFSET.ext`.
     fn complete(&mut self, active: Active) -> io::Result<()> {
-        let Active { sig, start, part_path, mut out, written } = active;
+        let Active {
+            sig,
+            start,
+            part_path,
+            mut out,
+            written,
+        } = active;
         out.flush()?;
         drop(out);
         let name = format!("{:04}_0x{start:08x}.{}", self.recovered.len() + 1, sig.ext);
         let path = self.out_dir.join(name);
         fs::rename(&part_path, &path)?;
-        self.recovered.push(Recovered { path, kind: sig.name, offset: start, size: written });
+        self.recovered.push(Recovered {
+            path,
+            kind: sig.name,
+            offset: start,
+            size: written,
+        });
         Ok(())
     }
 
@@ -294,8 +310,8 @@ mod tests {
 
     /// Carpeta temporal única por test (los tests corren en paralelo).
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("usb_recovery_test_{}_{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("usb_recovery_test_{}_{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -311,9 +327,17 @@ mod tests {
             prev = cut;
         }
         let report = carver.finish().unwrap();
-        let files = report.recovered.iter().map(|r| fs::read(&r.path).unwrap()).collect();
+        let files = report
+            .recovered
+            .iter()
+            .map(|r| fs::read(&r.path).unwrap())
+            .collect();
         let leftovers = fs::read_dir(&dir).unwrap().count();
-        assert_eq!(leftovers, report.recovered.len(), "quedaron .part sin limpiar");
+        assert_eq!(
+            leftovers,
+            report.recovered.len(),
+            "quedaron .part sin limpiar"
+        );
         fs::remove_dir_all(&dir).unwrap();
         (files, report.discarded)
     }

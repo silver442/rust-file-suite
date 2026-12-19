@@ -149,14 +149,24 @@ mod tests {
     fn jpeg_truncado_pide_mas_bytes() {
         let h = minimal_jpeg_header();
         for cut in 3..h.len() {
-            assert_eq!(validate_jpeg(&h[..cut]), HeaderCheck::NeedMore, "corte {cut}");
+            assert_eq!(
+                validate_jpeg(&h[..cut]),
+                HeaderCheck::NeedMore,
+                "corte {cut}"
+            );
         }
     }
 
     #[test]
     fn jpeg_rechaza_marcador_invalido_y_longitud_corta() {
-        assert_eq!(validate_jpeg(&[0xFF, 0xD8, 0xFF, 0x12, 0, 8]), HeaderCheck::Invalid);
-        assert_eq!(validate_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 1]), HeaderCheck::Invalid);
+        assert_eq!(
+            validate_jpeg(&[0xFF, 0xD8, 0xFF, 0x12, 0, 8]),
+            HeaderCheck::Invalid
+        );
+        assert_eq!(
+            validate_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 1]),
+            HeaderCheck::Invalid
+        );
         // El segmento E0 dice medir 4 bytes, pero tras él no hay un FF.
         assert_eq!(
             validate_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0x55, 0xC0, 0, 8]),

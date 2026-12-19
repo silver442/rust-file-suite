@@ -105,6 +105,10 @@ fn main() -> io::Result<()> {
     // 5) Escribir la imagen (nunca se modifica `samples/`).
     fs::create_dir_all(&root)?;
     fs::write(&out_path, &img)?;
-    println!("\nImagen escrita: {} ({} bytes)", out_path.display(), img.len());
+    println!(
+        "\nImagen escrita: {} ({} bytes)",
+        out_path.display(),
+        img.len()
+    );
     Ok(())
 }

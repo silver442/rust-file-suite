@@ -5,3 +5,7 @@ edition = "2024"
 default-run = "usb_recovery"
 
 [dependencies]
+
+# Solo se compila en Windows: acceso a IOCTL de disco con las features mínimas.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_IO", "Win32_System_Ioctl"] }
