@@ -179,10 +179,34 @@ impl Carver {
         self.recovered.len()
     }
 
+    /// Avisa de que el próximo chunk empieza en `resume_at` y NO continúa al
+    /// anterior (p. ej. se saltó una zona ocupada del volumen). El tramo actual
+    /// se cierra como si fuera un EOF: así nunca se pegan dos zonas separadas
+    /// del disco como si fueran un solo archivo contiguo.
+    pub fn discontinuity(&mut self, resume_at: u64) -> io::Result<()> {
+        self.end_stream()?;
+        self.carry_start = resume_at;
+        Ok(())
+    }
+
     /// Termina el flujo (EOF): resuelve lo pendiente en `carry` y cierra el
-    /// archivo activo. Un MP4 que acaba justo en el EOF tras un box completo
-    /// es válido; cualquier otro archivo a medias se descarta.
+    /// archivo activo.
     pub fn finish(mut self) -> io::Result<Report> {
+        self.end_stream()?;
+        Ok(Report {
+            recovered: self.recovered,
+            discarded: self.discarded,
+            rejected: self.rejected,
+            duplicates: self.duplicates,
+            too_small: self.too_small,
+        })
+    }
+
+    /// Fin de un tramo contiguo: resuelve `carry` con semántica de EOF y
+    /// cierra el archivo activo. Un MP4 que acaba justo aquí tras un box
+    /// completo es válido; cualquier otro archivo a medias se descarta (y su
+    /// `.part` se borra). Deja `carry` vacío.
+    fn end_stream(&mut self) -> io::Result<()> {
         let buf = mem::take(&mut self.carry);
         self.scan(&buf, self.carry_start, true)?;
         if let Some(active) = self.active.take() {
@@ -196,13 +220,7 @@ impl Carver {
                 self.drop_active(active)?;
             }
         }
-        Ok(Report {
-            recovered: self.recovered,
-            discarded: self.discarded,
-            rejected: self.rejected,
-            duplicates: self.duplicates,
-            too_small: self.too_small,
-        })
+        Ok(())
     }
 
     /// Recorre `buf` (cuyo byte 0 está en el offset absoluto `base`).
@@ -773,5 +791,61 @@ mod tests {
         let sizes: Vec<u64> = report.recovered.iter().map(|r| r.size).collect();
         assert_eq!(sizes, [png().len() as u64, mp4().len() as u64]);
         assert_eq!(report.duplicates, 1);
+    }
+
+    /// Pasa cada tramo `(offset, bytes)` precedido de una discontinuidad.
+    fn carve_segments(name: &str, segments: &[(u64, &[u8])]) -> (Vec<Vec<u8>>, Report) {
+        let dir = temp_dir(name);
+        let mut carver = Carver::new(&dir, Config::default()).unwrap();
+        for &(offset, bytes) in segments {
+            carver.discontinuity(offset).unwrap();
+            carver.process(offset, bytes).unwrap();
+        }
+        let report = carver.finish().unwrap();
+        let files = report
+            .recovered
+            .iter()
+            .map(|r| fs::read(&r.path).unwrap())
+            .collect();
+        let leftovers = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, report.recovered.len(), "quedaron .part sin limpiar");
+        fs::remove_dir_all(&dir).unwrap();
+        (files, report)
+    }
+
+    #[test]
+    fn discontinuidad_descarta_el_archivo_en_curso() {
+        // El PNG empieza en un tramo y su footer está en el siguiente: sin la
+        // discontinuidad se pegarían como un solo archivo.
+        let file = png();
+        let (files, report) =
+            carve_segments("disc_activo", &[(0, &file[..12]), (4096, &file[12..])]);
+        assert!(files.is_empty());
+        assert_eq!(report.discarded, 1);
+    }
+
+    #[test]
+    fn discontinuidad_vacia_el_carry() {
+        // Header partido justo en la frontera: no debe reconstruirse.
+        let file = with_padding(&png());
+        let (files, report) =
+            carve_segments("disc_carry", &[(0, &file[..16]), (8192, &file[16..])]);
+        assert!(files.is_empty());
+        assert_eq!(report.discarded, 0);
+    }
+
+    #[test]
+    fn archivos_completos_dentro_de_cada_tramo_se_recuperan() {
+        let (a, b) = (with_padding(&png()), with_padding(&mp4()));
+        let (files, report) = carve_segments("disc_ok", &[(0, &a), (1 << 20, &b)]);
+        assert_eq!(files, [png(), mp4()]);
+        assert_eq!(report.recovered[1].offset, (1 << 20) + 13);
+    }
+
+    #[test]
+    fn mp4_que_acaba_justo_en_la_discontinuidad_es_valido() {
+        let file = mp4();
+        let (files, _) = carve_segments("disc_mp4", &[(0, &file), (1 << 20, &[0u8; 64])]);
+        assert_eq!(files, [file]);
     }
 }
