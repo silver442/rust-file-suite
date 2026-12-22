@@ -12,6 +12,8 @@ export interface VolumeInfo {
   totalBytes: number;
   freeBytes: number;
   kind: DriveKind;
+  /** Red, subst, Google Drive, WinFsp, Dokan...: no se puede leer como volumen. */
+  isVirtual: boolean;
 }
 
 export interface SystemInfo {
@@ -30,6 +32,8 @@ export interface RecoveryRequest {
   dryRun: boolean;
   pathFilter?: string;
   onlyIntact?: boolean;
+  /** Solo NTFS: registros marcados; si viene, se ignoran los demás filtros. */
+  selectedRecords?: number[];
 }
 
 export interface RecoveredItem {
@@ -51,6 +55,9 @@ export interface RecoverySummary {
   discarded: number;
   rejected: number;
   tooSmall: number;
+  /** Imágenes escritas (JPG/PNG), ya autorizadas en el protocolo de assets. */
+  previews: string[];
+  previewTotal: number;
 }
 
 export type Integrity = "intact" | "partial" | "overwritten";

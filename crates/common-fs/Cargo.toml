@@ -12,7 +12,9 @@ serde = ["dep:serde"]
 [dependencies]
 serde = { workspace = true, optional = true }
 
-# Solo Windows: enumerar unidades, detectar elevación y relanzar con UAC.
+# Solo Windows: enumerar unidades (y detectar las virtuales), detectar
+# elevación y relanzar con UAC. `Win32_System_IO` e `Win32_System_Ioctl` ya
+# vienen del workspace (IOCTL_STORAGE_GET_DEVICE_NUMBER).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

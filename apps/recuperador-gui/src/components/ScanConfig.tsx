@@ -1,11 +1,38 @@
 import type { ReactNode } from "react";
 import type { Mode } from "../api";
+import { HelpTooltip, type TooltipAlign } from "./HelpTooltip";
 
-export const MODES: { id: Mode; title: string; hint: string; needsNtfs: boolean }[] = [
-  { id: "ntfs", title: "NTFS rápido", hint: "Lee la $MFT: nombres y rutas originales.", needsNtfs: true },
-  { id: "carveFree", title: "Carving · espacio libre", hint: "Busca firmas solo en clústeres libres.", needsNtfs: true },
-  { id: "carveFull", title: "Carving completo", hint: "Busca firmas en toda la unidad, cualquier sistema.", needsNtfs: false },
+/** `align`: la tarjeta de la izquierda despliega su ayuda hacia la derecha,
+ *  la de la derecha hacia la izquierda y la del centro, centrada. */
+export const MODES: { id: Mode; title: string; hint: string; help: string; align: TooltipAlign; needsNtfs: boolean }[] = [
+  {
+    id: "ntfs",
+    title: "NTFS rápido",
+    hint: "Lee la $MFT: nombres y rutas originales.",
+    help: "Lee el índice del disco ($MFT) en segundos. Conserva nombres y carpetas originales; úsalo primero en unidades NTFS.",
+    align: "left",
+    needsNtfs: true,
+  },
+  {
+    id: "carveFree",
+    title: "Carving · espacio libre",
+    hint: "Busca firmas solo en clústeres libres.",
+    help: "Escanea solo sectores vacíos buscando firmas de archivos. Rescata borrados antiguos sin duplicar archivos actuales (solo NTFS).",
+    align: "center",
+    needsNtfs: true,
+  },
+  {
+    id: "carveFull",
+    title: "Carving completo",
+    hint: "Busca firmas en toda la unidad, cualquier sistema.",
+    help: "Revisa toda la unidad sector por sector. Sirve en USB FAT32/exFAT o discos formateados, pero es más lento y no recupera nombres.",
+    align: "right",
+    needsNtfs: false,
+  },
 ];
+
+const DRY_RUN_HELP =
+  "Analiza el origen y cuenta los archivos que se recuperarían, sin escribir nada en el disco destino.";
 
 export const TYPES = ["jpg", "png", "pdf", "mp4"] as const;
 
@@ -41,7 +68,7 @@ interface Props {
 }
 
 function Label({ children }: { children: ReactNode }) {
-  return <div className="mb-2 text-xs font-medium text-slate-400">{children}</div>;
+  return <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-slate-400">{children}</div>;
 }
 
 export function ScanConfig(p: Props) {
@@ -61,19 +88,26 @@ export function ScanConfig(p: Props) {
         <div className="grid gap-2 sm:grid-cols-3">
           {MODES.map((m) => {
             const unavailable = m.needsNtfs && !p.isNtfs;
+            // El «?» va junto a la tarjeta y no dentro: un botón no puede
+            // contener otro, y así sigue respondiendo aunque el modo no esté
+            // disponible.
             return (
-              <button
-                key={m.id}
-                onClick={() => p.onMode(m.id)}
-                disabled={p.disabled || unavailable}
-                title={unavailable ? "Requiere un volumen NTFS" : undefined}
-                className={`rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
-                  p.mode === m.id ? "border-sky-400 bg-sky-500/10" : "border-slate-800 bg-slate-900 hover:border-slate-600"
-                }`}
-              >
-                <div className="text-sm font-medium text-slate-100">{m.title}</div>
-                <div className="mt-0.5 text-xs text-slate-500">{m.hint}</div>
-              </button>
+              <div key={m.id} className="relative">
+                <button
+                  onClick={() => p.onMode(m.id)}
+                  disabled={p.disabled || unavailable}
+                  title={unavailable ? "Requiere un volumen NTFS" : undefined}
+                  className={`block h-full w-full rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                    p.mode === m.id ? "border-sky-400 bg-sky-500/10" : "border-slate-800 bg-slate-900 hover:border-slate-600"
+                  }`}
+                >
+                  <div className="pr-10 text-sm font-medium text-slate-100">{m.title}</div>
+                  <div className="mt-0.5 text-xs text-slate-500">{m.hint}</div>
+                </button>
+                <span className="absolute top-3 right-3 flex">
+                  <HelpTooltip text={m.help} label={`Qué hace ${m.title}`} align={m.align} />
+                </span>
+              </div>
             );
           })}
         </div>
@@ -124,7 +158,10 @@ export function ScanConfig(p: Props) {
         </div>
 
         <div>
-          <Label>Simulacro</Label>
+          <Label>
+            Simulacro
+            <HelpTooltip text={DRY_RUN_HELP} label="Qué hace el dry-run" align="right" />
+          </Label>
           <button
             role="switch"
             aria-checked={p.dryRun}

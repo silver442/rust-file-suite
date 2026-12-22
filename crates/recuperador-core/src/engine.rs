@@ -218,6 +218,7 @@ impl NtfsJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use std::fs;
     use std::sync::atomic::Ordering;
 
@@ -311,6 +312,42 @@ mod tests {
         assert!(err.to_string().contains("NTFS"), "{err}");
         assert!(!out.exists());
         fs::remove_dir_all(img.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn ntfs_job_extrae_solo_los_registros_elegidos() {
+        let base =
+            std::env::temp_dir().join(format!("recuperador_engine_{}_elegidos", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let img = base.join("ntfs.img");
+        fs::write(&img, crate::ntfs::tests::test_volume()).unwrap();
+        let out = base.join("out");
+
+        let mut job = NtfsJob::open(img.to_str().unwrap(), Some(&out)).unwrap();
+        let scan = job.scan().unwrap();
+        let by_name = |name: &str| scan.files.iter().find(|f| f.name == name).unwrap().record;
+        let opts = Options {
+            selected_records: Some(HashSet::from([by_name("nota.pdf"), by_name("viejo.png")])),
+            dedup: true,
+            ..Options::default()
+        };
+        let files = scan.matching(&opts);
+        let mut log = Log::default();
+        let report = job.recover(&files, &opts, &mut log, &AtomicBool::new(false)).unwrap();
+
+        let mut originals: Vec<&str> = report.extracted.iter().map(|e| e.original.as_str()).collect();
+        originals.sort();
+        assert_eq!(originals, [r"\Fotos\nota.pdf", r"\viejo.png"]);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
+        // El progreso se mide solo sobre lo elegido.
+        let expected: u64 = files.iter().map(|f| f.size).sum();
+        assert_eq!((log.total, log.ended), (Some(expected), true));
+
+        // Sin selección (como el CLI), se extrae todo lo que pasa los filtros.
+        let todos = Options::default();
+        assert_eq!(scan.matching(&todos).len(), scan.files.len());
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

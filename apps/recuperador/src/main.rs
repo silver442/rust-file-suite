@@ -128,7 +128,7 @@ fn run_ntfs(cli: &Cli, cancel: &AtomicBool) -> io::Result<()> {
         job.record_count()
     );
     let scan = job.scan()?;
-    let selected: Vec<&DeletedFile> = scan.files.iter().filter(|f| opts.matches(f)).collect();
+    let selected = scan.matching(&opts);
     println!(
         "Borrados en $MFT:  {} | tras filtros: {} | no extraíbles (comprimidos, cifrados \
          o con $ATTRIBUTE_LIST): {} | registros corruptos: {}",

@@ -21,15 +21,52 @@ interface Props {
   listing: NtfsListing;
   filter: string;
   onlyIntact: boolean;
+  /** Números de registro marcados. */
+  selected: Set<number>;
   onFilter: (v: string) => void;
   onOnlyIntact: (v: boolean) => void;
+  onSelected: (v: Set<number>) => void;
 }
 
 const MAX_ROWS = 2000;
 
-export function NtfsTable({ listing, filter, onlyIntact, onFilter, onOnlyIntact }: Props) {
+export function NtfsTable({ listing, filter, onlyIntact, selected, onFilter, onOnlyIntact, onSelected }: Props) {
   const rows = useMemo(() => filterEntries(listing.files, filter, onlyIntact), [listing, filter, onlyIntact]);
+  const visible = rows.slice(0, MAX_ROWS);
   const total = rows.reduce((acc, f) => acc + f.size, 0);
+
+  // La selección sobrevive a los cambios de filtro: se resume sobre todo el
+  // listado y se avisa de cuántas marcadas quedan ocultas.
+  const picked = useMemo(() => {
+    const visibleSet = new Set(rows.map((f) => f.record));
+    let bytes = 0;
+    let hidden = 0;
+    for (const f of listing.files) {
+      if (!selected.has(f.record)) continue;
+      bytes += f.size;
+      if (!visibleSet.has(f.record)) hidden++;
+    }
+    return { bytes, hidden };
+  }, [listing, rows, selected]);
+
+  const visibleChecked = visible.filter((f) => selected.has(f.record)).length;
+  const allVisible = visible.length > 0 && visibleChecked === visible.length;
+
+  function toggle(record: number) {
+    const next = new Set(selected);
+    if (next.has(record)) next.delete(record);
+    else next.add(record);
+    onSelected(next);
+  }
+
+  function toggleVisible() {
+    const next = new Set(selected);
+    for (const f of visible) {
+      if (allVisible) next.delete(f.record);
+      else next.add(f.record);
+    }
+    onSelected(next);
+  }
 
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
@@ -57,14 +94,44 @@ export function NtfsTable({ listing, filter, onlyIntact, onFilter, onOnlyIntact 
         </label>
       </div>
 
-      <p className="mt-2 text-xs text-slate-500">
-        «Iniciar recuperación» extrae las filas visibles que además cumplan los tipos y el tamaño mínimo elegidos.
-      </p>
+      {selected.size > 0 ? (
+        <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-sm text-sky-100">
+          <span>
+            <b>{selected.size}</b> seleccionado{selected.size === 1 ? "" : "s"} · {formatSize(picked.bytes)}
+            {picked.hidden > 0 && <span className="text-sky-300/70"> ({picked.hidden} ocultos por el filtro)</span>}
+          </span>
+          <span className="text-xs text-sky-300/70">
+            «Iniciar recuperación» extraerá exactamente estos (sin aplicar tipos ni tamaño mínimo).
+          </span>
+          <button onClick={() => onSelected(new Set())} className="ml-auto text-xs text-sky-300 hover:text-sky-100">
+            Limpiar selección
+          </button>
+        </div>
+      ) : (
+        <p className="mt-2 text-xs text-slate-500">
+          Marca filas para recuperar solo esas. Sin marcar, «Iniciar recuperación» extrae las filas visibles que además
+          cumplan los tipos y el tamaño mínimo elegidos.
+        </p>
+      )}
 
       <div className="mt-3 max-h-[26rem] overflow-auto rounded-lg border border-slate-800">
         <table className="w-full text-sm">
           <thead className="sticky top-0 bg-slate-900 text-left text-xs text-slate-500">
             <tr>
+              <th className="w-8 px-3 py-2">
+                <input
+                  type="checkbox"
+                  aria-label={allVisible ? "Desmarcar las filas visibles" : "Marcar las filas visibles"}
+                  checked={allVisible}
+                  // `indeterminate` no es un atributo HTML: se fija por ref.
+                  ref={(el) => {
+                    if (el) el.indeterminate = visibleChecked > 0 && !allVisible;
+                  }}
+                  onChange={toggleVisible}
+                  disabled={visible.length === 0}
+                  className="accent-sky-400"
+                />
+              </th>
               <th className="px-3 py-2 font-medium">Estado</th>
               <th className="px-3 py-2 text-right font-medium">Tamaño</th>
               <th className="px-3 py-2 text-right font-medium">Registro</th>
@@ -72,18 +139,36 @@ export function NtfsTable({ listing, filter, onlyIntact, onFilter, onOnlyIntact 
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/70">
-            {rows.slice(0, MAX_ROWS).map((f) => (
-              <tr key={f.record}>
-                <td className="px-3 py-1.5">
-                  <span className={`rounded px-1.5 py-0.5 text-xs ${BADGE[f.integrity]}`}>{f.integrityLabel}</span>
-                </td>
-                <td className="px-3 py-1.5 text-right font-mono text-slate-400">{formatSize(f.size)}</td>
-                <td className="px-3 py-1.5 text-right font-mono text-slate-500">{f.record}</td>
-                <td className="max-w-0 truncate px-3 py-1.5 text-slate-300" title={f.path}>
-                  {f.path}
-                </td>
-              </tr>
-            ))}
+            {visible.map((f) => {
+              const checked = selected.has(f.record);
+              return (
+                <tr
+                  key={f.record}
+                  onClick={() => toggle(f.record)}
+                  className={`cursor-pointer ${checked ? "bg-sky-500/10" : "hover:bg-slate-800/40"}`}
+                >
+                  <td className="px-3 py-1.5">
+                    <input
+                      type="checkbox"
+                      aria-label={`Seleccionar ${f.name}`}
+                      checked={checked}
+                      onChange={() => toggle(f.record)}
+                      // La fila también alterna: sin esto el clic contaría dos veces.
+                      onClick={(e) => e.stopPropagation()}
+                      className="accent-sky-400"
+                    />
+                  </td>
+                  <td className="px-3 py-1.5">
+                    <span className={`rounded px-1.5 py-0.5 text-xs ${BADGE[f.integrity]}`}>{f.integrityLabel}</span>
+                  </td>
+                  <td className="px-3 py-1.5 text-right font-mono text-slate-400">{formatSize(f.size)}</td>
+                  <td className="px-3 py-1.5 text-right font-mono text-slate-500">{f.record}</td>
+                  <td className="max-w-0 truncate px-3 py-1.5 text-slate-300" title={f.path}>
+                    {f.path}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         {rows.length > MAX_ROWS && (

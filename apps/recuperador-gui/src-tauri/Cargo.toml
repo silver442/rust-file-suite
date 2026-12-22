@@ -13,7 +13,8 @@ common-core.workspace = true
 common-fs = { workspace = true, features = ["serde"] }
 recuperador-core.workspace = true
 serde.workspace = true
-tauri = { version = "2.13.1", features = [] }
+# `protocol-asset`: miniaturas de las imágenes recuperadas (`convertFileSrc`).
+tauri = { version = "2.13.1", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-opener = "2.7.3"
 

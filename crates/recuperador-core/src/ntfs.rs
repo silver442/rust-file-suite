@@ -852,6 +852,9 @@ pub struct Options {
     /// Subcadena de la ruta, comparada en minúsculas.
     pub path_filter: Option<String>,
     pub only_intact: bool,
+    /// Números de registro de la $MFT elegidos uno a uno (casillas de la
+    /// GUI). `None` = sin selección: deciden los demás filtros (el CLI).
+    pub selected_records: Option<HashSet<u64>>,
     pub list: bool,
     pub dry_run: bool,
     pub dedup: bool,
@@ -860,6 +863,10 @@ pub struct Options {
 impl Options {
     /// ¿Pasa `file` todos los filtros?
     pub fn matches(&self, file: &DeletedFile) -> bool {
+        let selected_ok = self
+            .selected_records
+            .as_ref()
+            .is_none_or(|records| records.contains(&file.record));
         let type_ok = self.types.as_ref().is_none_or(|types| {
             let sig = file
                 .name
@@ -874,7 +881,15 @@ impl Options {
         let size_ok =
             file.size >= self.min_size && self.max_size.is_none_or(|max| file.size <= max);
         let intact_ok = !self.only_intact || file.integrity == Integrity::Intact;
-        type_ok && path_ok && size_ok && intact_ok
+        selected_ok && type_ok && path_ok && size_ok && intact_ok
+    }
+}
+
+impl Scan {
+    /// Los archivos que pasan los filtros de `opts`, en el orden del escaneo.
+    /// Son préstamos (`&DeletedFile`) de `self`: no se copia ninguno.
+    pub fn matching(&self, opts: &Options) -> Vec<&DeletedFile> {
+        self.files.iter().filter(|f| opts.matches(f)).collect()
     }
 }
 
@@ -999,7 +1014,7 @@ fn sanitize(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const SECTOR: u64 = 512;
@@ -1198,7 +1213,7 @@ mod tests {
     ///   un ADS), 20 viejo.png (clústeres reutilizados), 21 medio.mp4
     ///   (parcial y con initialized < size), 22 copia.pdf (duplicado de
     ///   nota.pdf), 23 un registro con el fixup roto.
-    fn test_volume() -> Vec<u8> {
+    pub(crate) fn test_volume() -> Vec<u8> {
         let mut disk = vec![0u8; (CLUSTERS * CS) as usize];
         disk[..512].copy_from_slice(&boot_sector());
         for lcn in 25..CLUSTERS {
@@ -1551,6 +1566,23 @@ mod tests {
             names(&intactos),
             ["copia.pdf", "foto vacaciones.jpg", "nota.pdf"]
         );
+        // La selección por registro se combina con los demás filtros, y un
+        // registro que no está entre los borrados (16 está vivo) no aporta nada.
+        let elegidos = Options {
+            selected_records: Some(HashSet::from([16, 19, 20])),
+            ..Options::default()
+        };
+        assert_eq!(names(&elegidos), ["foto vacaciones.jpg", "viejo.png"]);
+        let elegidos_intactos = Options {
+            only_intact: true,
+            ..elegidos.clone()
+        };
+        assert_eq!(names(&elegidos_intactos), ["foto vacaciones.jpg"]);
+        let ninguno = Options {
+            selected_records: Some(HashSet::new()),
+            ..Options::default()
+        };
+        assert!(scan.matching(&ninguno).is_empty());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import type { RecoverySummary } from "../api";
 import { formatSize, percent } from "../format";
+import { PreviewGallery } from "./PreviewGallery";
 
 export interface Progress {
   done: number;
@@ -123,6 +124,8 @@ export function SummaryCard({
           </table>
         </div>
       )}
+
+      <PreviewGallery paths={s.previews} total={s.previewTotal} />
     </div>
   );
 }

@@ -57,6 +57,10 @@ pub struct VolumeInfo {
     pub total_bytes: u64,
     pub free_bytes: u64,
     pub kind: DriveKind,
+    /// No respalda un disco local: unidad de red, `subst` o un sistema de
+    /// archivos en espacio de usuario (Google Drive, WinFsp, Dokan...). No se
+    /// puede abrir como `\\.\X:` para leer sectores. Ver [`is_virtual`].
+    pub is_virtual: bool,
 }
 
 impl VolumeInfo {
@@ -99,6 +103,52 @@ pub fn letter_of_root(root: &str) -> Option<String> {
     }
 }
 
+/// `DeviceType` de `STORAGE_DEVICE_NUMBER` (`FILE_DEVICE_*` de WinIoCtl.h)
+/// con los que un volumen respalda un disco o lector real.
+const PHYSICAL_DEVICE_TYPES: [u32; 3] = [
+    0x07, // FILE_DEVICE_DISK
+    0x02, // FILE_DEVICE_CD_ROM
+    0x33, // FILE_DEVICE_DVD
+];
+
+/// Fragmentos (en minúsculas) del destino de `QueryDosDeviceW` que delatan
+/// un redirector de red o un sistema de archivos en espacio de usuario.
+const VIRTUAL_TARGETS: [&str; 10] = [
+    r"\device\lanmanredirector",
+    r"\device\mup",
+    r"\device\webdavredirector",
+    r"\device\rdpdr",       // carpetas de Escritorio remoto
+    r"\device\vboxminirdr", // carpetas compartidas de VirtualBox
+    r"\device\p9rdr",       // WSL
+    r"\device\vmsmb",
+    "winfsp",
+    "dokan",
+    "drivefs", // Google Drive para escritorio
+];
+
+/// ¿La unidad es virtual? Lógica pura, separada de la API para probarla.
+///
+/// - `dos_target`: destino de `QueryDosDeviceW("F:")`. Un volumen real es
+///   `\Device\HarddiskVolume3`; un `subst`, `\??\C:\carpeta`.
+/// - `device_type`: `DeviceType` de `IOCTL_STORAGE_GET_DEVICE_NUMBER`, o
+///   `None` si la consulta falló (un sistema de archivos virtual no tiene
+///   disco debajo y suele rechazarla).
+///
+/// Ante la duda se considera virtual: ocultar una unidad rara es inofensivo
+/// (la GUI permite mostrarla), y ofrecer como origen algo que no se puede
+/// leer como volumen, no.
+pub fn is_virtual(kind: DriveKind, dos_target: Option<&str>, device_type: Option<u32>) -> bool {
+    if kind == DriveKind::Network {
+        return true;
+    }
+    let by_name = dos_target.is_some_and(|t| {
+        let t = t.to_ascii_lowercase();
+        t.starts_with(r"\??\") || VIRTUAL_TARGETS.iter().any(|v| t.contains(v))
+    });
+    let by_device = device_type.is_none_or(|d| !PHYSICAL_DEVICE_TYPES.contains(&d));
+    by_name || by_device
+}
+
 /// Ordena por letra y quita duplicados.
 fn normalize(mut volumes: Vec<VolumeInfo>) -> Vec<VolumeInfo> {
     volumes.sort_by(|a, b| a.letter.cmp(&b.letter));
@@ -118,6 +168,13 @@ pub fn list_volumes() -> io::Result<Vec<VolumeInfo>> {
             let (label, file_system) = imp::volume_information(root).ok()?;
             // Sin espacio conocido (p. ej. sin permiso) la unidad se muestra igual.
             let (total_bytes, free_bytes) = imp::disk_space(root).unwrap_or((0, 0));
+            // Una unidad de red no se sondea: abrirla puede tardar segundos.
+            let is_virtual = kind == DriveKind::Network
+                || is_virtual(
+                    kind,
+                    imp::dos_target(&letter).ok().as_deref(),
+                    imp::storage_device_type(&letter).ok(),
+                );
             Some(VolumeInfo {
                 letter,
                 label,
@@ -125,6 +182,7 @@ pub fn list_volumes() -> io::Result<Vec<VolumeInfo>> {
                 total_bytes,
                 free_bytes,
                 kind,
+                is_virtual,
             })
         })
         .collect();
@@ -136,12 +194,18 @@ use win as imp;
 
 #[cfg(windows)]
 mod win {
+    use std::fs::OpenOptions;
     use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     use std::ptr;
 
     use windows_sys::Win32::Storage::FileSystem::{
         GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
+        QueryDosDeviceW,
     };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER};
 
     use crate::wide::{from_wide, split_multi_sz, to_wide};
 
@@ -212,6 +276,53 @@ mod win {
         }
         Ok((total, free))
     }
+
+    /// Destino del nombre MS-DOS `"F:"`: `\Device\HarddiskVolume3`,
+    /// `\??\C:\carpeta` (subst), `\Device\LanmanRedirector\...`
+    #[allow(unsafe_code)]
+    pub fn dos_target(letter: &str) -> io::Result<String> {
+        let name = to_wide(letter);
+        // Puede devolver varios destinos (multi-sz): `from_wide` se queda con
+        // el primero, que es el activo.
+        let mut buf = [0u16; 1024];
+        // SAFETY: `name` termina en NUL; `buf` es escribible y se pasa su
+        // longitud en elementos.
+        let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(from_wide(&buf))
+    }
+
+    /// `DeviceType` del dispositivo que hay debajo del volumen `"F:"`. Se
+    /// abre con acceso 0 (solo consulta), que no requiere Administrador.
+    #[allow(unsafe_code)]
+    pub fn storage_device_type(letter: &str) -> io::Result<u32> {
+        let file = OpenOptions::new()
+            .access_mode(0)
+            .open(format!(r"\\.\{letter}"))?;
+        let mut info = STORAGE_DEVICE_NUMBER::default();
+        let mut returned = 0u32;
+        // SAFETY: el handle es válido mientras `file` viva; `info` es una
+        // estructura plana escribible de exactamente el tamaño declarado; sin
+        // OVERLAPPED la llamada es síncrona y no retiene ningún puntero.
+        let ok = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                ptr::null(),
+                0,
+                (&raw mut info).cast(),
+                size_of::<STORAGE_DEVICE_NUMBER>() as u32,
+                &mut returned,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.DeviceType)
+    }
 }
 
 #[cfg(not(windows))]
@@ -240,6 +351,14 @@ mod stub {
     pub fn disk_space(_: &str) -> io::Result<(u64, u64)> {
         unsupported()
     }
+
+    pub fn dos_target(_: &str) -> io::Result<String> {
+        unsupported()
+    }
+
+    pub fn storage_device_type(_: &str) -> io::Result<u32> {
+        unsupported()
+    }
 }
 
 #[cfg(test)]
@@ -254,6 +373,7 @@ mod tests {
             total_bytes: total,
             free_bytes: free,
             kind,
+            is_virtual: false,
         }
     }
 
@@ -305,6 +425,38 @@ mod tests {
         assert_eq!(letters, ["C:", "F:"]);
     }
 
+    #[test]
+    fn detecta_unidades_virtuales() {
+        const DISK: Option<u32> = Some(0x07);
+        let fixed = DriveKind::Fixed;
+        // Volúmenes reales: disco, USB y lector óptico.
+        assert!(!is_virtual(fixed, Some(r"\Device\HarddiskVolume3"), DISK));
+        assert!(!is_virtual(DriveKind::Removable, Some(r"\Device\HarddiskVolume9"), DISK));
+        assert!(!is_virtual(DriveKind::CdRom, Some(r"\Device\CdRom0"), Some(0x02)));
+        // Sin destino conocido decide la IOCTL.
+        assert!(!is_virtual(fixed, None, DISK));
+
+        // Red, aunque la IOCTL respondiera.
+        assert!(is_virtual(DriveKind::Network, Some(r"\Device\HarddiskVolume3"), DISK));
+        // subst: el destino es otra ruta, no un dispositivo.
+        assert!(is_virtual(fixed, Some(r"\??\C:\Proyectos"), DISK));
+        // Redirectores y sistemas de archivos de usuario, sin importar mayúsculas.
+        for target in [
+            r"\Device\LanmanRedirector\;Z:000\srv\share",
+            r"\Device\Mup\srv\share",
+            r"\Device\WinFsp.Disk\Volume{1234}",
+            r"\Device\Volume{dokan_1}",
+            r"\Device\DriveFS\G",
+            r"\device\vboxminirdr\;e:\vboxsvr\datos",
+        ] {
+            assert!(is_virtual(fixed, Some(target), DISK), "{target}");
+        }
+        // La IOCTL falla (no hay disco debajo) o devuelve un tipo que no es
+        // disco (FILE_DEVICE_VIRTUAL_DISK = 0x24, el que usa Dokan).
+        assert!(is_virtual(fixed, Some(r"\Device\Volume{abcd}"), None));
+        assert!(is_virtual(fixed, Some(r"\Device\Volume{abcd}"), Some(0x24)));
+    }
+
     /// Humo contra la API real: en Windows siempre existe al menos la unidad
     /// del sistema, con sistema de archivos y tamaño.
     #[cfg(windows)]
@@ -319,5 +471,6 @@ mod tests {
             .expect("falta la unidad del sistema");
         assert!(!sys.file_system.is_empty());
         assert!(sys.total_bytes > 0);
+        assert!(!sys.is_virtual, "la unidad del sistema es un disco real");
     }
 }

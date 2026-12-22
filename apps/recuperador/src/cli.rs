@@ -120,6 +120,7 @@ impl Cli {
             max_size: self.max_size,
             path_filter: self.path.clone(),
             only_intact: self.only_intact,
+            selected_records: None,
             list: self.list,
             dry_run: self.dry_run,
             dedup: !self.no_dedup,

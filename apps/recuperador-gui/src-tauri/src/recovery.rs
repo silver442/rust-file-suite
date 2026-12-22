@@ -6,6 +6,7 @@
 //! La lógica (regla 2, solo lectura, extracción) sigue siendo la del motor;
 //! aquí solo se arma `Config`/`Options` y se aplanan los informes.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -51,6 +52,11 @@ pub struct RecoveryRequest {
     /// Solo NTFS: solo archivos con todos sus clústeres libres.
     #[serde(default)]
     pub only_intact: bool,
+    /// Solo NTFS: registros marcados en la tabla. Si viene, se extraen
+    /// exactamente esos y se ignoran los demás filtros: la elección explícita
+    /// del usuario manda.
+    #[serde(default)]
+    pub selected_records: Option<Vec<u64>>,
 }
 
 /// Un archivo recuperado (o que se recuperaría, en simulacro).
@@ -84,6 +90,32 @@ pub struct RecoverySummary {
     pub rejected: usize,
     /// Solo carving: completos pero bajo el tamaño mínimo.
     pub too_small: usize,
+    /// Imágenes (JPG/PNG) escritas, para la galería; como mucho
+    /// [`MAX_PREVIEWS`]. Vacío en simulacro: ahí no se escribió nada.
+    pub previews: Vec<PathBuf>,
+    /// Cuántas imágenes se escribieron en total (puede superar `previews`).
+    pub preview_total: usize,
+}
+
+/// Tope de miniaturas por recuperación: la webview decodifica cada imagen a
+/// tamaño completo, así que no se le ofrecen miles.
+pub const MAX_PREVIEWS: usize = 200;
+
+/// ¿Se puede mostrar como miniatura? Por extensión: `foto.JPG` sí.
+fn is_previewable(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png"))
+}
+
+/// `(previews, preview_total)` de los archivos escritos.
+fn previews(items: &[RecoveredItem], dry_run: bool) -> (Vec<PathBuf>, usize) {
+    if dry_run {
+        return (Vec::new(), 0);
+    }
+    let images: Vec<&PathBuf> = items.iter().map(|i| &i.path).filter(|p| is_previewable(p)).collect();
+    let shown = images.iter().take(MAX_PREVIEWS).map(|p| p.to_path_buf()).collect();
+    (shown, images.len())
 }
 
 /// Fila de la tabla del listado NTFS.
@@ -195,6 +227,7 @@ pub fn run(
                     detail: format!("offset 0x{:08x}", r.offset),
                 })
                 .collect();
+            let (previews, preview_total) = previews(&items, req.dry_run);
             Ok(RecoverySummary {
                 mode: req.mode,
                 out_dir: req.out_dir.clone(),
@@ -207,23 +240,32 @@ pub fn run(
                 discarded: report.discarded,
                 rejected: report.rejected,
                 too_small: report.too_small,
+                previews,
+                preview_total,
             })
         }
         Mode::Ntfs => {
-            let opts = Options {
-                types: (!types.is_empty()).then_some(types),
-                min_size: req.min_size,
-                max_size: None,
-                path_filter: req.path_filter.clone().filter(|f| !f.trim().is_empty()),
-                only_intact: req.only_intact,
-                list: false,
-                dry_run: req.dry_run,
-                dedup: true,
+            let opts = match &req.selected_records {
+                // `collect` convierte el `Vec` en un `HashSet` (búsqueda O(1)).
+                Some(records) => Options {
+                    selected_records: Some(records.iter().copied().collect::<HashSet<u64>>()),
+                    dry_run: req.dry_run,
+                    dedup: true,
+                    ..Options::default()
+                },
+                None => Options {
+                    types: (!types.is_empty()).then_some(types),
+                    min_size: req.min_size,
+                    path_filter: req.path_filter.clone().filter(|f| !f.trim().is_empty()),
+                    only_intact: req.only_intact,
+                    dry_run: req.dry_run,
+                    dedup: true,
+                    ..Options::default()
+                },
             };
             let mut job = NtfsJob::open(&req.source, Some(&req.out_dir))?;
             let scan = job.scan()?;
-            let selected: Vec<&DeletedFile> =
-                scan.files.iter().filter(|f| opts.matches(f)).collect();
+            let selected = scan.matching(&opts);
             let report = job.recover(&selected, &opts, progress, cancel)?;
             let items: Vec<RecoveredItem> = report
                 .extracted
@@ -236,6 +278,7 @@ pub fn run(
                 })
                 .collect();
             let recovered_bytes = items.iter().map(|i| i.size).sum();
+            let (previews, preview_total) = previews(&items, req.dry_run);
             Ok(RecoverySummary {
                 mode: req.mode,
                 out_dir: req.out_dir.clone(),
@@ -248,6 +291,8 @@ pub fn run(
                 discarded: 0,
                 rejected: 0,
                 too_small: 0,
+                previews,
+                preview_total,
             })
         }
     }
@@ -288,6 +333,7 @@ mod tests {
             dry_run: false,
             path_filter: None,
             only_intact: false,
+            selected_records: None,
         }
     }
 
@@ -303,6 +349,8 @@ mod tests {
         assert_eq!(s.items[0].kind, "PNG");
         assert_eq!(s.items[0].detail, "offset 0x00100000");
         assert!(s.items[0].path.exists());
+        assert_eq!(s.previews, [s.items[0].path.clone()]);
+        assert_eq!(s.preview_total, 1);
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -313,6 +361,7 @@ mod tests {
         req.dry_run = true;
         let s = run(&req, &mut NoProgress, &AtomicBool::new(false)).unwrap();
         assert_eq!(s.items.len(), 2);
+        assert!(s.previews.is_empty() && s.preview_total == 0, "no se escribió nada");
         assert!(!base.join("out").exists());
         fs::remove_dir_all(&base).unwrap();
     }
@@ -348,5 +397,35 @@ mod tests {
         assert_eq!(req.mode, Mode::CarveFree);
         assert_eq!(req.min_size, 51200);
         assert!(req.dry_run && !req.only_intact && req.path_filter.is_none());
+        assert!(req.selected_records.is_none());
+
+        let req: RecoveryRequest = serde_json::from_str(
+            r#"{"source":"F:","outDir":"D:\\rec","mode":"ntfs","selectedRecords":[40,7]}"#,
+        )
+        .unwrap();
+        assert_eq!(req.selected_records, Some(vec![40, 7]));
+    }
+
+    #[test]
+    fn solo_se_previsualizan_jpg_y_png() {
+        let item = |p: &str| RecoveredItem {
+            path: PathBuf::from(p),
+            kind: String::new(),
+            size: 0,
+            detail: String::new(),
+        };
+        let items: Vec<RecoveredItem> = ["a.JPG", "b.pdf", "c.png", "d.jpeg", "sin_ext", "e.mp4"]
+            .into_iter()
+            .map(item)
+            .collect();
+        let (shown, total) = previews(&items, false);
+        assert_eq!(shown, [PathBuf::from("a.JPG"), "c.png".into(), "d.jpeg".into()]);
+        assert_eq!(total, 3);
+        assert_eq!(previews(&items, true), (vec![], 0));
+
+        let many: Vec<RecoveredItem> =
+            (0..MAX_PREVIEWS + 5).map(|i| item(&format!("{i}.png"))).collect();
+        let (shown, total) = previews(&many, false);
+        assert_eq!((shown.len(), total), (MAX_PREVIEWS, MAX_PREVIEWS + 5));
     }
 }

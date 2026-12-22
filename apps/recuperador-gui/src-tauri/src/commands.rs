@@ -13,7 +13,7 @@ use common_fs::VolumeInfo;
 use serde::Serialize;
 use tauri::async_runtime::spawn_blocking;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::progress::{ChannelProgress, ProgressEvent};
@@ -83,8 +83,13 @@ pub async fn list_ntfs_deleted(source: String) -> Result<NtfsListing, String> {
 
 /// Lanza una recuperación (una a la vez) y devuelve su resumen. El progreso
 /// llega por `on_progress`; `cancel_recovery` la detiene de forma ordenada.
+///
+/// Las imágenes de `summary.previews` se añaden, una por una, al scope del
+/// protocolo de assets (vacío al arrancar): la webview puede mostrar esas
+/// miniaturas y ningún otro archivo del disco.
 #[tauri::command]
 pub async fn start_recovery(
+    app: AppHandle,
     state: State<'_, AppState>,
     request: RecoveryRequest,
     on_progress: Channel<ProgressEvent>,
@@ -110,12 +115,16 @@ pub async fn start_recovery(
     if let Ok(mut running) = state.running.lock() {
         *running = None;
     }
-    let summary = flatten(joined)?;
+    let mut summary = flatten(joined)?;
     if !summary.dry_run
         && let Ok(mut last) = state.last_output.lock()
     {
         *last = Some(summary.out_dir.clone());
     }
+    // Si alguna no se puede autorizar, se quita de la galería en vez de
+    // fallar la recuperación, que ya terminó.
+    let scope = app.asset_protocol_scope();
+    summary.previews.retain(|p| scope.allow_file(p).is_ok());
     Ok(summary)
 }
 
