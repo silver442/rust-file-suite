@@ -114,6 +114,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
+name = "common-core"
+version = "0.1.0"
+
+[[package]]
+name = "common-fs"
+version = "0.1.0"
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -200,6 +208,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "recuperador"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "recuperador-core",
+]
+
+[[package]]
+name = "recuperador-core"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "windows-sys",
+]
+
+[[package]]
 name = "sha2"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -238,15 +262,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "usb_recovery"
-version = "0.1.0"
-dependencies = [
- "clap",
- "sha2",
- "windows-sys",
-]
 
 [[package]]
 name = "utf8parse"

@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
 
-use crate::carver::Config;
-use crate::ntfs::Options;
-use crate::signatures::{SIGNATURES, Signature, find_signature};
+use recuperador_core::carver::Config;
+use recuperador_core::ntfs::Options;
+use recuperador_core::signatures::{SIGNATURES, Signature, find_signature};
 
 /// Cómo se buscan los archivos. `ValueEnum` hace que clap acepte solo
 /// `carve` o `ntfs` y los liste en `--help`.

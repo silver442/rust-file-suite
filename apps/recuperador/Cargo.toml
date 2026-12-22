@@ -1,0 +1,14 @@
+[package]
+name = "recuperador"
+description = "CLI para recuperar archivos borrados de imágenes y unidades (file carving y NTFS)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "recuperador"
+
+[dependencies]
+clap.workspace = true
+recuperador-core.workspace = true
+
+[lints]
+workspace = true

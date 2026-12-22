@@ -1,0 +1,15 @@
+[package]
+name = "recuperador-core"
+description = "Motor de recuperación de archivos borrados: file carving y análisis de la $MFT de NTFS."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[lints]
+workspace = true

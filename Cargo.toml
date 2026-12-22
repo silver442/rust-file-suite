@@ -1,13 +1,21 @@
-[package]
-name = "usb_recovery"
+[workspace]
+resolver = "2"
+members = ["crates/*", "apps/*"]
+
+# Claves que heredan todos los miembros con `<clave>.workspace = true`.
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-default-run = "usb_recovery"
+license = "MIT OR Apache-2.0"
 
-[dependencies]
+# Versiones únicas para todo el workspace; cada miembro elige cuáles usa.
+[workspace.dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 sha2 = "0.11.3"
-
-# Solo se compila en Windows: acceso a IOCTL de disco con las features mínimas.
-[target.'cfg(windows)'.dependencies]
+# Solo para nativo en Windows: acceso a IOCTL de disco con las features mínimas.
 windows-sys = { version = "0.61", features = ["Win32_System_IO", "Win32_System_Ioctl"] }
+recuperador-core = { path = "crates/recuperador-core" }
+
+# Regla 4: sin `unsafe` salvo un `#[allow(unsafe_code)]` explícito y justificado.
+[workspace.lints.rust]
+unsafe_code = "deny"

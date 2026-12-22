@@ -218,6 +218,8 @@ mod win {
     /// lo que hace una función de C, así que lo encerramos aquí y el resto
     /// del código solo ve una función segura que devuelve `io::Result<T>`.
     /// Solo se usa con estructuras planas de windows-sys (sin punteros).
+    /// El lint `unsafe_code = "deny"` del workspace se levanta solo aquí.
+    #[allow(unsafe_code)]
     fn ioctl<T: Default>(file: &File, code: u32) -> io::Result<T> {
         let mut out = T::default();
         let mut returned = 0u32;

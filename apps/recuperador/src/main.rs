@@ -1,11 +1,5 @@
-mod carver;
 mod cli;
-mod device;
-mod mp4;
-mod ntfs;
 mod progress;
-mod reader;
-mod signatures;
 
 use std::fs::File;
 use std::io;
@@ -14,10 +8,11 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use carver::Carver;
 use cli::{Cli, Mode};
-use ntfs::{DeletedFile, Ntfs};
 use progress::Progress;
+use recuperador_core::carver::Carver;
+use recuperador_core::ntfs::{self, DeletedFile, Ntfs};
+use recuperador_core::{device, reader};
 
 fn main() -> ExitCode {
     // `parse` muestra la ayuda o el error de uso y sale si los argumentos no

@@ -38,7 +38,8 @@ fn align_up(n: usize, align: usize) -> usize {
 // `io::Result<()>` en main: si algo devuelve `Err`, el operador `?` lo
 // propaga hasta aquí y el programa termina mostrando el error.
 fn main() -> io::Result<()> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_data");
+    // Este binario vive en apps/recuperador/; test_data/ está en la raíz del workspace.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test_data");
     let samples_dir = root.join("samples");
     let out_path = root.join("test.img");
 
