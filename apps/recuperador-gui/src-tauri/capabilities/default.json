@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permisos de la ventana principal: núcleo de Tauri y el selector de carpetas. Abrir el Explorador lo hace el backend, solo sobre la carpeta de la última recuperación.",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:allow-open"]
+}

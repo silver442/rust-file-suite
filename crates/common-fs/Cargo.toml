@@ -5,5 +5,23 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Deriva `serde::Serialize` en los tipos públicos (p. ej. para enviarlos a una GUI).
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+
+# Solo Windows: enumerar unidades, detectar elevación y relanzar con UAC.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [lints]
 workspace = true

@@ -1,0 +1,86 @@
+import type { DriveKind, VolumeInfo } from "../api";
+import { formatSize } from "../format";
+
+const KIND_LABEL: Record<DriveKind, string> = {
+  removable: "USB",
+  fixed: "Disco",
+  network: "Red",
+  cdRom: "CD/DVD",
+  ramDisk: "RAM",
+  unknown: "Otro",
+};
+
+/** Solo los volúmenes locales se pueden abrir como `\\.\X:`. */
+export const isReadable = (v: VolumeInfo) => v.kind === "fixed" || v.kind === "removable";
+
+interface Props {
+  volumes: VolumeInfo[] | null;
+  selected: string | null;
+  loading: boolean;
+  disabled: boolean;
+  onSelect: (letter: string) => void;
+  onRefresh: () => void;
+}
+
+export function VolumePicker({ volumes, selected, loading, disabled, onSelect, onRefresh }: Props) {
+  return (
+    <section>
+      <header className="mb-3 flex items-center justify-between">
+        <h2 className="text-sm font-semibold tracking-wide text-slate-400 uppercase">1 · Unidad de origen</h2>
+        <button
+          onClick={onRefresh}
+          disabled={loading || disabled}
+          className="rounded-md px-2 py-1 text-sm text-sky-300 hover:bg-sky-500/10 disabled:opacity-40"
+        >
+          {loading ? "Buscando…" : "↻ Refrescar"}
+        </button>
+      </header>
+
+      {volumes && volumes.length === 0 && <p className="text-sm text-slate-500">No se encontraron unidades.</p>}
+
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-3">
+        {volumes?.map((v) => {
+          const readable = isReadable(v);
+          const active = v.letter === selected;
+          const used = v.totalBytes ? (v.totalBytes - v.freeBytes) / v.totalBytes : 0;
+          return (
+            <button
+              key={v.letter}
+              onClick={() => onSelect(v.letter)}
+              disabled={!readable || disabled}
+              title={readable ? undefined : "Solo se pueden leer unidades locales"}
+              className={`rounded-xl border p-4 text-left transition ${
+                active
+                  ? "border-sky-400 bg-sky-500/10 ring-1 ring-sky-400/40"
+                  : "border-slate-800 bg-slate-900 hover:border-slate-600"
+              } disabled:cursor-not-allowed disabled:opacity-40`}
+            >
+              <div className="flex items-baseline gap-2">
+                <span className="font-mono text-2xl font-semibold text-slate-100">{v.letter}</span>
+                <span className="truncate text-sm text-slate-300">{v.label || "Sin etiqueta"}</span>
+                <span
+                  className={`ml-auto rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                    v.kind === "removable" ? "bg-emerald-500/15 text-emerald-300" : "bg-slate-700/60 text-slate-300"
+                  }`}
+                >
+                  {KIND_LABEL[v.kind]}
+                </span>
+              </div>
+              <div className="mt-1 text-xs text-slate-500">{v.fileSystem || "?"}</div>
+              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full rounded-full ${used > 0.9 ? "bg-rose-400" : "bg-sky-400"}`}
+                  style={{ width: `${(used * 100).toFixed(1)}%` }}
+                />
+              </div>
+              <div className="mt-1.5 flex justify-between text-xs text-slate-400">
+                <span>{formatSize(v.freeBytes)} libres</span>
+                <span>de {formatSize(v.totalBytes)}</span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
