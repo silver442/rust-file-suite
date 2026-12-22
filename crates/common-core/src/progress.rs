@@ -8,6 +8,9 @@
 /// en la terminal o una ventana. `begin` y `end` tienen implementación por
 /// defecto, así que basta con escribir `update`.
 pub trait ProgressSink {
+    /// Nombre de la fase que está por empezar, en operaciones de varias
+    /// fases. Se llama justo antes de `begin`.
+    fn phase(&mut self, _name: &'static str) {}
     /// Empieza una fase; `total` en bytes, si se conoce.
     fn begin(&mut self, _total: Option<u64>) {}
     /// Bytes procesados hasta ahora y elementos (archivos) recuperados.

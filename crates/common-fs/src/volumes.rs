@@ -92,6 +92,11 @@ impl VolumeInfo {
     }
 }
 
+/// Tipo de la unidad con raíz `"F:\\"`, sin tocar el medio.
+pub(crate) fn drive_kind(root: &str) -> DriveKind {
+    DriveKind::from_raw(imp::drive_type(root))
+}
+
 /// `"F:\\"` -> `"F:"`; `None` si no es la raíz de una letra de unidad.
 pub fn letter_of_root(root: &str) -> Option<String> {
     let mut chars = root.chars();

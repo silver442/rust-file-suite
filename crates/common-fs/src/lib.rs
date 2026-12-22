@@ -5,6 +5,10 @@
 //!   archivos, espacio y tipo).
 //! - [`elevation`]: saber si el proceso corre como Administrador y relanzarlo
 //!   con elevación UAC.
+//! - [`walk`]: recorrer carpetas sin seguir enlaces simbólicos ni junctions.
+//! - [`identity`]: saber si dos rutas son el mismo archivo (hard links).
+//! - [`quarantine`]: apartar archivos en las unidades que no tienen Papelera.
+//! - [`recycle`]: enviar archivos a la Papelera, nunca borrarlos.
 //!
 //! Igual que `recuperador-core::device`, el `unsafe` de FFI se limita a
 //! wrappers mínimos dentro de los módulos `win`, con `#[allow(unsafe_code)]`
@@ -13,11 +17,22 @@
 //! sistema y la lógica pura se prueba en todos.
 
 pub mod elevation;
+pub mod identity;
+pub mod quarantine;
+pub mod recycle;
 pub mod volumes;
+pub mod walk;
 
 // Fuera de Windows solo la usan los tests.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod wide;
 
 pub use elevation::{is_elevated, relaunch_elevated};
+pub use identity::{FileId, file_id};
+pub use quarantine::{
+    QUARANTINE_MARKER, QuarantineResult, QuarantinedFile, check_folder_name, check_quarantine,
+    is_quarantine, move_to_quarantine, supports_recycle_bin, volume_root,
+};
+pub use recycle::{TrashReport, move_to_trash};
 pub use volumes::{DriveKind, VolumeInfo, list_volumes};
+pub use walk::{FileEntry, PathError, WalkReport, is_unchanged, real_path, walk_files};

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permisos de la ventana principal: núcleo de Tauri y el selector de carpetas. Mover archivos y abrir la carpeta de cuarentena lo hace el backend, solo sobre lo que encontró el último análisis.",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:allow-open"]
+}

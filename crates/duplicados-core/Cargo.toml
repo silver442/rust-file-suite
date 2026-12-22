@@ -1,0 +1,24 @@
+[package]
+name = "duplicados-core"
+description = "Motor que detecta archivos duplicados exactos (BLAKE3) e imágenes similares (pHash)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Deriva serde en los tipos que cruzan a una GUI.
+serde = ["dep:serde"]
+
+[dependencies]
+blake3.workspace = true
+common-core.workspace = true
+common-fs.workspace = true
+image.workspace = true
+rayon.workspace = true
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,26 @@
+[package]
+name = "duplicados-gui"
+description = "Interfaz gráfica (Tauri v2) del detector de duplicados y similares."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+common-core.workspace = true
+common-fs.workspace = true
+duplicados-core = { workspace = true, features = ["serde"] }
+serde.workspace = true
+# `protocol-asset`: vista previa de las imágenes analizadas (`convertFileSrc`).
+tauri = { version = "2.13.1", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
+
+[dev-dependencies]
+serde_json = "1.0.157"
+tempfile.workspace = true
+
+[lints]
+workspace = true
