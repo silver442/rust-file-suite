@@ -212,6 +212,7 @@ name = "recuperador"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "common-core",
  "recuperador-core",
 ]
 
@@ -219,6 +220,7 @@ dependencies = [
 name = "recuperador-core"
 version = "0.1.0"
 dependencies = [
+ "common-core",
  "sha2",
  "windows-sys",
 ]

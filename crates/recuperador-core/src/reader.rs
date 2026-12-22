@@ -2,6 +2,7 @@
 //! tamaño fijo, múltiplo de 4096 bytes.
 
 use std::io::{self, ErrorKind, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Tamaño de chunk: 1 MiB.
 pub const CHUNK_SIZE: usize = 1024 * 1024;
@@ -15,11 +16,14 @@ const _: () = assert!(CHUNK_SIZE.is_multiple_of(4096));
 pub struct ReadStats {
     pub blocks: u64,
     pub bytes: u64,
+    /// La lectura se detuvo antes del final porque se pidió cancelar.
+    pub cancelled: bool,
 }
 
 /// Lee `src` chunk a chunk y entrega cada uno al callback junto con su offset
 /// absoluto. Si el callback devuelve `Err`, la lectura se detiene y el error
-/// se propaga al llamador.
+/// se propaga al llamador. Antes de cada chunk consulta `cancel`: si está
+/// activo, para como si hubiera llegado al final y marca `stats.cancelled`.
 ///
 /// `len` es el tamaño total si se conoce. Una unidad cruda de Windows no
 /// devuelve una lectura corta al final: si se pide más allá del último
@@ -34,7 +38,12 @@ pub struct ReadStats {
 /// Ownership: esta función es dueña del buffer; el callback solo recibe un
 /// préstamo inmutable (`&[u8]`) válido durante esa llamada. Así se reutiliza
 /// un único buffer de 1 MiB para todo el origen.
-pub fn read_chunks<R, F>(mut src: R, len: Option<u64>, mut on_chunk: F) -> io::Result<ReadStats>
+pub fn read_chunks<R, F>(
+    mut src: R,
+    len: Option<u64>,
+    cancel: &AtomicBool,
+    mut on_chunk: F,
+) -> io::Result<ReadStats>
 where
     R: Read,
     F: FnMut(u64, &[u8]) -> io::Result<()>,
@@ -43,6 +52,10 @@ where
     let mut stats = ReadStats::default();
 
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            stats.cancelled = true;
+            break;
+        }
         let want = match len {
             Some(total) => (total - stats.bytes).min(CHUNK_SIZE as u64) as usize,
             None => CHUNK_SIZE,
@@ -112,7 +125,7 @@ mod tests {
 
     fn chunk_sizes<R: Read>(src: R, len: Option<u64>) -> (Vec<usize>, ReadStats) {
         let mut sizes = Vec::new();
-        let stats = read_chunks(src, len, |_, c| {
+        let stats = read_chunks(src, len, &AtomicBool::new(false), |_, c| {
             sizes.push(c.len());
             Ok(())
         })
@@ -154,5 +167,25 @@ mod tests {
     fn eof_temprana_con_longitud_no_es_error() {
         let (sizes, _) = chunk_sizes(Cursor::new(vec![1; 100]), Some(CHUNK_SIZE as u64));
         assert_eq!(sizes, [100]);
+    }
+
+    #[test]
+    fn cancelar_detiene_tras_el_chunk_en_curso() {
+        let cancel = AtomicBool::new(false);
+        let mut sizes = Vec::new();
+        let stats = read_chunks(
+            Cursor::new(vec![0; 3 * CHUNK_SIZE]),
+            None,
+            &cancel,
+            |_, c| {
+                sizes.push(c.len());
+                cancel.store(true, Ordering::Relaxed);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(sizes, [CHUNK_SIZE]);
+        assert_eq!(stats.bytes, CHUNK_SIZE as u64);
+        assert!(stats.cancelled);
     }
 }

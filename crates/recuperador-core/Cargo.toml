@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+common-core.workspace = true
 sha2.workspace = true
 
 [target.'cfg(windows)'.dependencies]

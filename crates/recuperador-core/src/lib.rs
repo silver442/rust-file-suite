@@ -6,6 +6,7 @@
 
 pub mod carver;
 pub mod device;
+pub mod engine;
 pub mod mp4;
 pub mod ntfs;
 pub mod reader;

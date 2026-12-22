@@ -3,6 +3,8 @@
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 
+use common_core::ProgressSink;
+
 const INTERVAL: Duration = Duration::from_millis(250);
 const MIB: f64 = 1024.0 * 1024.0;
 
@@ -54,6 +56,23 @@ impl Progress {
         // Un fallo al escribir el progreso no debe abortar la recuperación.
         let _ = err.write_all(line.as_bytes());
         let _ = err.flush();
+    }
+}
+
+/// Así el motor (`recuperador_core::engine`) dibuja en la terminal sin
+/// saber nada de ella: solo ve un `&mut dyn ProgressSink`.
+impl ProgressSink for Progress {
+    /// Cada fase arranca de cero, con su propio total y su propio reloj.
+    fn begin(&mut self, total: Option<u64>) {
+        *self = Progress::new(total);
+    }
+
+    fn update(&mut self, done: u64, items: usize) {
+        self.tick(done, items);
+    }
+
+    fn end(&mut self) {
+        self.finish();
     }
 }
 

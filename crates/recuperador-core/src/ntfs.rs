@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
@@ -773,19 +774,25 @@ fn free_extents(bitmap: &[u8], total_clusters: u64) -> Vec<(u64, u64)> {
 /// al carver de la discontinuidad: un archivo nunca cruza una zona ocupada.
 ///
 /// `on_progress(bytes_libres_leídos, recuperados)` se llama tras cada chunk.
+/// Si `cancel` se activa, para antes del siguiente chunk (`stats.cancelled`).
 pub fn carve_free_space<R: Read + Seek>(
     ntfs: &mut Ntfs<R>,
     extents: &[(u64, u64)],
     carver: &mut Carver,
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(u64, usize),
 ) -> io::Result<ReadStats> {
     let cs = ntfs.boot.cluster_size;
     let mut buf = vec![0u8; CHUNK];
     let mut stats = ReadStats::default();
-    for &(lcn, count) in extents {
+    'tramos: for &(lcn, count) in extents {
         let (mut pos, end) = (lcn * cs, (lcn + count) * cs);
         carver.discontinuity(pos)?;
         while pos < end {
+            if cancel.load(Ordering::Relaxed) {
+                stats.cancelled = true;
+                break 'tramos;
+            }
             let n = (CHUNK as u64 - pos % CHUNK as u64).min(end - pos) as usize;
             ntfs.disk.read_at(pos, &mut buf[..n])?;
             carver.process(pos, &buf[..n])?;
@@ -884,17 +891,23 @@ pub struct Extracted {
 pub struct Recovery {
     pub extracted: Vec<Extracted>,
     pub duplicates: usize,
+    /// Se detuvo antes de terminar; `extracted` tiene lo completado.
+    pub cancelled: bool,
 }
 
 /// Extrae `files` a `out_dir` como `NNNN_nombre`. Igual que el carver,
 /// escribe en `.part` y renombra al terminar, y calcula el SHA-256 al vuelo
 /// para descartar duplicados exactos. En `dry_run` lee y cuenta, sin crear
 /// nada. `on_progress(bytes, archivos)` se llama tras cada bloque.
+///
+/// `cancel` se consulta antes de cada archivo y de cada bloque: el archivo a
+/// medias se descarta (con su `.part`) y se devuelve lo ya completado.
 pub fn recover<R: Read + Seek>(
     ntfs: &mut Ntfs<R>,
     files: &[&DeletedFile],
     out_dir: &Path,
     opts: &Options,
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(u64, usize),
 ) -> io::Result<Recovery> {
     if !opts.dry_run {
@@ -904,6 +917,10 @@ pub fn recover<R: Read + Seek>(
     let mut seen: HashSet<[u8; 32]> = HashSet::new();
     let mut bytes = 0u64;
     for file in files {
+        if cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            break;
+        }
         let name = format!("{:04}_{}", report.extracted.len() + 1, sanitize(&file.name));
         let path = out_dir.join(&name);
         let part = out_dir.join(format!("{name}.part"));
@@ -914,6 +931,9 @@ pub fn recover<R: Read + Seek>(
         let mut hasher = opts.dedup.then(Sha256::new);
         let done = report.extracted.len();
         let result = ntfs.read_file(file, |chunk| {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(io::Error::new(ErrorKind::Interrupted, "cancelado"));
+            }
             if let Some(out) = &mut out {
                 out.write_all(chunk)?;
             }
@@ -932,6 +952,11 @@ pub fn recover<R: Read + Seek>(
         let duplicate = hasher.is_some_and(|h| !seen.insert(h.finalize().into()));
         if let Err(e) = result.and(flushed) {
             let _ = fs::remove_file(&part);
+            // La cancelación no es un error: se devuelve lo completado.
+            if cancel.load(Ordering::Relaxed) {
+                report.cancelled = true;
+                break;
+            }
             return Err(e);
         }
         if duplicate {
@@ -1539,7 +1564,15 @@ mod tests {
             dedup: true,
             ..Options::default()
         };
-        let report = recover(&mut ntfs, &files, &dir, &opts, |_, _| {}).unwrap();
+        let report = recover(
+            &mut ntfs,
+            &files,
+            &dir,
+            &opts,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
 
         assert_eq!(report.duplicates, 1, "copia.pdf es idéntico a nota.pdf");
         let outs: Vec<String> = report
@@ -1575,9 +1608,45 @@ mod tests {
             dry_run: true,
             ..Options::default()
         };
-        let report = recover(&mut ntfs, &files, &dir, &opts, |_, _| {}).unwrap();
+        let report = recover(
+            &mut ntfs,
+            &files,
+            &dir,
+            &opts,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
         assert_eq!(report.extracted.len(), 5, "sin dedup se cuentan los 5");
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn cancelar_conserva_lo_completado_sin_dejar_part() {
+        let mut ntfs = open_test_volume();
+        let scan = ntfs.scan().unwrap();
+        let mut files: Vec<&DeletedFile> = scan.files.iter().collect();
+        files.sort_by_key(|f| f.record);
+        let dir = temp_dir("cancelado");
+        let cancel = AtomicBool::new(false);
+        // Se cancela durante el primer archivo (un solo bloque): ese termina
+        // y el resto ya no se empieza.
+        let report = recover(
+            &mut ntfs,
+            &files,
+            &dir,
+            &Options::default(),
+            &cancel,
+            |_, _| {
+                cancel.store(true, Ordering::Relaxed);
+            },
+        )
+        .unwrap();
+        assert!(report.cancelled);
+        assert_eq!(report.extracted.len(), 1);
+        assert_eq!(fs::read(&report.extracted[0].out).unwrap(), NOTA);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "quedaron .part");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1658,8 +1727,11 @@ mod tests {
         let dir = temp_dir("espacio_libre");
         let mut carver = Carver::new(&dir, Default::default()).unwrap();
         let mut last_progress = 0;
-        let stats =
-            carve_free_space(&mut ntfs, &extents, &mut carver, |b, _| last_progress = b).unwrap();
+        let no_cancel = AtomicBool::new(false);
+        let stats = carve_free_space(&mut ntfs, &extents, &mut carver, &no_cancel, |b, _| {
+            last_progress = b
+        })
+        .unwrap();
         let report = carver.finish().unwrap();
 
         // Solo se leyó (y se midió el progreso sobre) el espacio libre.
