@@ -12,9 +12,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::time::SystemTime;
 
 use crate::volumes::{DriveKind, drive_kind};
-use crate::walk::{PathError, real_path};
+use crate::walk::{PathError, is_hidden_system, real_path};
 
 /// Archivo que identifica una carpeta de cuarentena, se llame como se llame.
 /// `walk_files` omite las carpetas que lo contienen: si no, lo apartado
@@ -104,14 +105,14 @@ pub fn check_folder_name(name: &str) -> Result<(), String> {
     if name.ends_with(['.', ' ']) || name.starts_with(' ') {
         return Err("el nombre no puede empezar con espacio ni terminar en punto o espacio".into());
     }
-    if is_reserved(name) {
+    if is_reserved_name(name) {
         return Err(format!("«{name}» es un nombre reservado por Windows"));
     }
     Ok(())
 }
 
 /// `CON`, `nul`, `COM1.txt`...: nombres de dispositivo, con o sin extensión.
-fn is_reserved(name: &str) -> bool {
+pub fn is_reserved_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end().to_uppercase();
     if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {
         return true;
@@ -357,7 +358,7 @@ fn locate(volume: &Path, parent: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 /// `relative` está en una carpeta del sistema de `volume`.
-fn is_protected(volume: &Path, relative: &Path) -> bool {
+pub(crate) fn is_protected(volume: &Path, relative: &Path) -> bool {
     let first = relative.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned());
     let by_name = first.is_some_and(|name| {
         name.starts_with('$') || PROTECTED_DIRS.iter().any(|dir| name.eq_ignore_ascii_case(dir))
@@ -368,21 +369,7 @@ fn is_protected(volume: &Path, relative: &Path) -> bool {
         || relative
             .ancestors()
             .filter(|a| !a.as_os_str().is_empty())
-            .any(|a| is_hidden_system(&volume.join(a)))
-}
-
-#[cfg(windows)]
-fn is_hidden_system(dir: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    // FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM. Hacen falta los dos: una
-    // carpeta normal con icono propio puede llevar solo uno.
-    const BOTH: u32 = 0x2 | 0x4;
-    fs::symlink_metadata(dir).is_ok_and(|m| m.file_attributes() & BOTH == BOTH)
-}
-
-#[cfg(not(windows))]
-fn is_hidden_system(_dir: &Path) -> bool {
-    false
+            .any(|a| fs::symlink_metadata(volume.join(a)).is_ok_and(|m| is_hidden_system(&m)))
 }
 
 /// Mensaje para el usuario cuando no se puede escribir en `dir`.
@@ -451,32 +438,9 @@ fn free_name(wanted: &Path) -> io::Result<PathBuf> {
 
 /// Hora local como `2026-12-22_15-39-04` (`:` no es válido en un nombre).
 fn timestamp() -> String {
-    let [y, mo, d, h, mi, s] = imp::local_time();
+    let [y, mo, d, h, mi, s] =
+        crate::clock::local_time(SystemTime::now()).unwrap_or([1970, 1, 1, 0, 0, 0]);
     format!("{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}-{s:02}")
-}
-
-#[cfg(windows)]
-mod imp {
-    use windows_sys::Win32::Foundation::SYSTEMTIME;
-    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-
-    /// `[año, mes, día, hora, minuto, segundo]`; la biblioteca estándar no
-    /// conoce la zona horaria.
-    #[allow(unsafe_code)]
-    pub fn local_time() -> [u16; 6] {
-        let mut t = SYSTEMTIME::default();
-        // SAFETY: `t` es una estructura plana escribible; la API solo la rellena.
-        unsafe { GetLocalTime(&mut t) };
-        [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond]
-    }
-}
-
-#[cfg(not(windows))]
-mod imp {
-    /// Fuera de Windows no se usa: el nombre solo tiene que ser válido.
-    pub fn local_time() -> [u16; 6] {
-        [1970, 1, 1, 0, 0, 0]
-    }
 }
 
 #[cfg(test)]

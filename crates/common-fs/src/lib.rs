@@ -5,6 +5,8 @@
 //!   archivos, espacio y tipo).
 //! - [`elevation`]: saber si el proceso corre como Administrador y relanzarlo
 //!   con elevación UAC.
+//! - [`clock`]: hora local de un instante.
+//! - [`folder`]: validar y listar una carpeta, y renombrar sin sobrescribir.
 //! - [`walk`]: recorrer carpetas sin seguir enlaces simbólicos ni junctions.
 //! - [`identity`]: saber si dos rutas son el mismo archivo (hard links).
 //! - [`quarantine`]: apartar archivos en las unidades que no tienen Papelera.
@@ -16,7 +18,9 @@
 //! `ErrorKind::Unsupported` (o `false`), así que el crate compila en cualquier
 //! sistema y la lógica pura se prueba en todos.
 
+pub mod clock;
 pub mod elevation;
+pub mod folder;
 pub mod identity;
 pub mod quarantine;
 pub mod recycle;
@@ -27,11 +31,15 @@ pub mod walk;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod wide;
 
+pub use clock::local_time;
 pub use elevation::{is_elevated, relaunch_elevated};
+pub use folder::{
+    FolderFile, FolderListing, check_work_folder, list_folder, rename_no_replace,
+};
 pub use identity::{FileId, file_id};
 pub use quarantine::{
     QUARANTINE_MARKER, QuarantineResult, QuarantinedFile, check_folder_name, check_quarantine,
-    is_quarantine, move_to_quarantine, supports_recycle_bin, volume_root,
+    is_quarantine, is_reserved_name, move_to_quarantine, supports_recycle_bin, volume_root,
 };
 pub use recycle::{TrashReport, move_to_trash};
 pub use volumes::{DriveKind, VolumeInfo, list_volumes};

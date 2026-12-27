@@ -124,7 +124,7 @@ fn is_system_dir(name: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn is_cloud_only(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_cloud_only(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     // FILE_ATTRIBUTE_OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
     const NOT_LOCAL: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
@@ -132,7 +132,22 @@ fn is_cloud_only(meta: &fs::Metadata) -> bool {
 }
 
 #[cfg(not(windows))]
-fn is_cloud_only(_meta: &fs::Metadata) -> bool {
+pub(crate) fn is_cloud_only(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Lleva los atributos oculto y de sistema. Hacen falta los dos: una carpeta
+/// normal con icono propio puede llevar solo uno.
+#[cfg(windows)]
+pub(crate) fn is_hidden_system(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
+    const BOTH: u32 = 0x2 | 0x4;
+    meta.file_attributes() & BOTH == BOTH
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_hidden_system(_meta: &fs::Metadata) -> bool {
     false
 }
 

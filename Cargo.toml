@@ -13,7 +13,11 @@ license = "MIT OR Apache-2.0"
 blake3 = "1.8.9"
 # Solo los decodificadores que usa el detector de similares.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# Cabeceras de imagen y EXIF en Rust puro, sin decodificar píxeles.
+imagesize = { version = "0.15.0", default-features = false, features = ["bmp", "gif", "heif", "jpeg", "png", "tiff", "webp"] }
+kamadak-exif = "0.6.2"
 rayon = "1.12.0"
+regex = "1.13.2"
 tempfile = "3.27.0"
 # Mínimo 5.4.2: es la versión que, si no puede reciclar un archivo, falla y lo
 # deja en su sitio en vez de borrarlo de forma permanente.
@@ -22,6 +26,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+unicode-normalization = "0.1"
 # Solo para nativo en Windows: acceso a IOCTL de disco con las features mínimas.
 windows-sys = { version = "0.61", features = ["Win32_System_IO", "Win32_System_Ioctl"] }
 common-core = { path = "crates/common-core" }
