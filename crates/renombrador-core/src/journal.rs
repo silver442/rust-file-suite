@@ -204,6 +204,12 @@ fn journal_path(dir: &Path, id: &str) -> io::Result<PathBuf> {
     Ok(dir.join(format!("{id}.json")))
 }
 
+/// Nombre anterior y nuevo de cada archivo de un lote, para mostrarlos.
+pub fn batch_files(journal_dir: &Path, id: &str) -> io::Result<Vec<(String, String)>> {
+    let journal = Journal::load(journal_dir, id)?;
+    Ok(journal.entries.into_iter().map(|e| (e.from, e.to)).collect())
+}
+
 /// Los últimos `limit` lotes, del más reciente al más antiguo. Omite los
 /// diarios ilegibles; si la carpeta no existe, no hay ninguno.
 pub fn recent_batches(journal_dir: &Path, limit: usize) -> io::Result<Vec<BatchSummary>> {

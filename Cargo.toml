@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "apps/recuperador", "apps/recuperador-gui/src-tauri", "apps/duplicados-gui/src-tauri"]
+members = ["crates/*", "apps/recuperador", "apps/recuperador-gui/src-tauri", "apps/duplicados-gui/src-tauri", "apps/renombrador-gui/src-tauri"]
 
 # Claves que heredan todos los miembros con `<clave>.workspace = true`.
 [workspace.package]
@@ -33,6 +33,7 @@ common-core = { path = "crates/common-core" }
 common-fs = { path = "crates/common-fs" }
 duplicados-core = { path = "crates/duplicados-core" }
 recuperador-core = { path = "crates/recuperador-core" }
+renombrador-core = { path = "crates/renombrador-core" }
 
 # Regla 4: sin `unsafe` salvo un `#[allow(unsafe_code)]` explícito y justificado.
 [workspace.lints.rust]

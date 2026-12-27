@@ -2,8 +2,9 @@
 //! siempre el mismo resultado.
 
 use std::borrow::Cow;
+use std::sync::LazyLock;
 
-use regex::{NoExpand, Regex, RegexBuilder};
+use regex::{Captures, NoExpand, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -54,7 +55,8 @@ impl Rule {
                     .case_insensitive(*ignore_case)
                     .build()
                     .map_err(|e| format!("la expresión regular no es válida: {e}"))?;
-                CompiledRule::Replace { pattern, with: with.clone(), expand: *regex }
+                let with = if *regex { brace_groups(with) } else { with.clone() };
+                CompiledRule::Replace { pattern, with, expand: *regex }
             }
             Self::Case { mode } => CompiledRule::Case(*mode),
         })
@@ -76,6 +78,18 @@ impl CompiledRule {
             Self::Case(CaseMode::Title) => title(text),
         }
     }
+}
+
+/// `$2_$1` -> `${2}_${1}`. Sin las llaves, `regex` buscaría un grupo llamado
+/// «2_» y no pondría nada, y aquí «_» es el separador más habitual.
+fn brace_groups(with: &str) -> String {
+    static GROUP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$(\$|[0-9]+)").unwrap());
+    GROUP
+        .replace_all(with, |found: &Captures| match &found[1] {
+            "$" => "$$".to_owned(), // un «$» literal
+            number => format!("${{{number}}}"),
+        })
+        .into_owned()
 }
 
 /// `á` -> `a`, `ñ` -> `n`, `ß` -> `ss`.
@@ -178,5 +192,24 @@ mod tests {
         assert_eq!(case(CaseMode::Lower, "ÁRBOL"), "árbol");
         assert_eq!(case(CaseMode::Upper, "ñu"), "ÑU");
         assert_eq!(case(CaseMode::Title, "la CASA_azul"), "La Casa_Azul");
+    }
+
+    #[test]
+    fn un_grupo_puede_ir_seguido_de_un_guion_bajo() {
+        for (with, expected) in [
+            ("$2_$1", "b_a"),
+            ("$2a", "ba"),
+            ("${2}_x", "b_x"),
+            ("$$1", "$1"),
+            ("$ $1$", "$ a$"),
+        ] {
+            let rule = Rule::Replace {
+                find: "(.)-(.)".into(),
+                with: with.into(),
+                regex: true,
+                ignore_case: false,
+            };
+            assert_eq!(rule.compile().unwrap().apply("a-b"), expected, "{with}");
+        }
     }
 }

@@ -35,6 +35,8 @@ pub enum ExecError {
     Journal(String),
     /// El lote ya se deshizo o se revirtió.
     NotUndoable,
+    /// El lote no quedó a medias: no hay nada que terminar.
+    NotInterrupted,
     /// Un renombrado falló (o se canceló, y entonces `failed` es `None`) y se
     /// revirtieron los anteriores.
     RolledBack {
@@ -57,6 +59,7 @@ impl fmt::Display for ExecError {
             }
             Self::Journal(message) => write!(f, "no se pudo usar el diario del lote: {message}"),
             Self::NotUndoable => f.write_str("ese lote ya se deshizo o se revirtió"),
+            Self::NotInterrupted => f.write_str("ese lote no quedó a medias"),
             Self::RolledBack { failed, stuck, .. } => {
                 match failed {
                     Some(e) => write!(f, "no se pudo renombrar {}: {}", e.path.display(), e.message)?,
@@ -119,7 +122,53 @@ pub fn execute(
             .collect()
     })
     .map_err(|e| ExecError::Journal(e.to_string()))?;
-    perform(journal, journal_dir, sink, cancel)
+    let current = journal.entries.iter().map(|e| e.from.clone()).collect();
+    perform(journal, current, journal_dir, sink, cancel)
+}
+
+/// Termina un lote que se interrumpió a medias (`en_curso`), con su mismo
+/// diario. Si algo falla o se cancela, los archivos vuelven a los nombres que
+/// tenían antes del lote.
+///
+/// Quien llama garantiza que ese lote no se está ejecutando ahora mismo.
+pub fn resume_batch(
+    journal_dir: &Path,
+    batch_id: &str,
+    sink: &mut dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<BatchReport, ExecError> {
+    let journal =
+        Journal::load(journal_dir, batch_id).map_err(|e| ExecError::Journal(e.to_string()))?;
+    if journal.state != BatchState::InProgress {
+        return Err(ExecError::NotInterrupted);
+    }
+    let mut problems = check_folder(&journal.folder)?;
+    let current: Vec<String> = journal.entries.iter().map(|e| locate(&journal, e)).collect();
+    for name in &current {
+        let path = journal.folder.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => problems.push(PathError::new(path, "ya no es un archivo normal")),
+            Err(e) => problems.push(PathError::new(path, explain(&e))),
+        }
+    }
+    let pending = current
+        .iter()
+        .zip(&journal.entries)
+        .map(|(from, entry)| (from.as_str(), entry.to.as_str()))
+        .filter(|(from, to)| from != to);
+    problems.extend(busy_targets(&journal.folder, pending));
+    if !problems.is_empty() {
+        return Err(ExecError::Blocked(problems));
+    }
+    let undo_of = journal.undo_of.clone();
+    let report = perform(journal, current, journal_dir, sink, cancel)?;
+    // Lo que se terminó era un «deshacer»: el lote original ya está deshecho.
+    if let Some(mut original) = undo_of.and_then(|id| Journal::load(journal_dir, &id).ok()) {
+        original.state = BatchState::Undone;
+        let _ = original.save(journal_dir);
+    }
+    Ok(report)
 }
 
 /// Devuelve a sus nombres originales los archivos de un lote, aunque se
@@ -192,7 +241,8 @@ pub fn undo_batch(
             entries
         })
         .map_err(|e| ExecError::Journal(e.to_string()))?;
-        perform(journal, journal_dir, sink, cancel)?
+        let current = journal.entries.iter().map(|e| e.from.clone()).collect();
+        perform(journal, current, journal_dir, sink, cancel)?
     };
     original.state = BatchState::Undone;
     // Si no se puede anotar, los archivos ya están bien; repetir el «deshacer»
@@ -249,9 +299,11 @@ fn busy_targets<'a>(
         .collect()
 }
 
-/// Renombra en dos fases y, si algo falla, vuelve atrás.
+/// Renombra en dos fases y, si algo falla, vuelve atrás. `current` es el nombre
+/// de cada archivo en este momento: el original, salvo en un lote retomado.
 fn perform(
     mut journal: Journal,
+    mut current: Vec<String>,
     journal_dir: &Path,
     sink: &mut dyn ProgressSink,
     cancel: &CancelToken,
@@ -259,15 +311,21 @@ fn perform(
     let folder = journal.folder.clone();
     // Forma `\\?\`: `rename_no_replace` la usa tal cual, sin resolverla cada vez.
     let real = fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
-    // Dónde está cada archivo en este momento.
-    let mut current: Vec<String> = journal.entries.iter().map(|e| e.from.clone()).collect();
-    let temps = journal.entries.iter().filter(|e| e.temp.is_some()).count();
-    let total = temps + current.len();
+    let started = journal.phase;
+    let placed = || journal.entries.iter().zip(&current);
+    let to_temp = |(e, name): &(&Entry, &String)| {
+        started == Phase::ToTemp && e.temp.is_some() && **name == e.from
+    };
+    let temps = placed().filter(to_temp).count();
+    let total = temps + placed().filter(|(e, name)| **name != e.to).count();
     sink.phase("rename");
     sink.begin(Some(total as u64));
     let mut outcome = Ok(());
     let mut steps = 0usize;
     'phases: for phase in [Phase::ToTemp, Phase::ToFinal] {
+        if started == Phase::ToFinal && phase == Phase::ToTemp {
+            continue;
+        }
         if phase == Phase::ToFinal {
             // Se anota antes de empezar: así `locate` sabe si un archivo que no
             // está en su temporal no ha salido o ya ha llegado.
@@ -284,6 +342,9 @@ fn perform(
                 (Phase::ToTemp, Some(temp)) => temp,
                 (Phase::ToFinal, _) => &entry.to,
             };
+            if current == to {
+                continue; // ya llegó, en un lote retomado
+            }
             if cancel.is_cancelled() {
                 outcome = Err(None);
                 break 'phases;
@@ -400,6 +461,56 @@ mod tests {
     /// Corte de luz: el diario quedó `en_curso` y la carpeta, a medias. El
     /// contenido de cada archivo es su nombre original.
     fn interrupted(phase: Phase, files: &[(&str, &str)]) {
+        let undone = |dir: &Path, id: &str| undo(dir, id).map(|_| BatchState::Undone);
+        settle(phase, files, ["a", "b", "c"], undone);
+        let finished = |dir: &Path, id: &str| {
+            let mut sink = Counts::default();
+            let report = resume_batch(dir, id, &mut sink, &CancelToken::new())?;
+            assert_eq!(report.renamed.len(), 3);
+            assert_eq!(sink.done, sink.total, "la barra llega al final");
+            Ok(BatchState::Completed)
+        };
+        settle(phase, files, ["b", "a", "d"], finished);
+        // Cancelar al retomarlo devuelve los nombres originales.
+        let cancelled = |dir: &Path, id: &str| {
+            let cancel = CancelToken::new();
+            cancel.cancel();
+            match resume_batch(dir, id, &mut NoProgress, &cancel) {
+                Err(ExecError::RolledBack { failed: None, stuck, .. }) => assert!(stuck.is_empty()),
+                Ok(_) => return Ok(BatchState::Completed), // no quedaba nada
+                other => panic!("{other:?}"),
+            }
+            Ok(BatchState::RolledBack)
+        };
+        if files != [("b", "a"), ("a", "b"), ("d", "c")] {
+            settle(phase, files, ["a", "b", "c"], cancelled);
+        }
+    }
+
+    #[derive(Default)]
+    struct Counts {
+        total: u64,
+        done: u64,
+    }
+
+    impl ProgressSink for Counts {
+        fn begin(&mut self, total: Option<u64>) {
+            self.total = total.unwrap();
+        }
+        fn update(&mut self, done: u64, _: usize) {
+            self.done = done;
+        }
+        fn end(&mut self) {}
+    }
+
+    /// Aplica `action` a la carpeta a medias; `names` es dónde deben acabar los
+    /// archivos cuyo contenido es `a`, `b` y `c`.
+    fn settle(
+        phase: Phase,
+        files: &[(&str, &str)],
+        names: [&str; 3],
+        action: impl Fn(&Path, &str) -> Result<BatchState, ExecError>,
+    ) {
         let root = tempfile::tempdir().unwrap();
         let (dir, journals) = (root.path().join("d"), root.path().join("j"));
         fs::create_dir(&dir).unwrap();
@@ -414,15 +525,15 @@ mod tests {
         journal.phase = phase;
         journal.save(&journals).unwrap();
 
-        undo(&journals, &journal.id).unwrap();
+        let expected_state = action(&journals, &journal.id).unwrap();
         let state: BTreeMap<String, String> = fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap())
             .map(|e| (e.file_name().into_string().unwrap(), fs::read_to_string(e.path()).unwrap()))
             .collect();
-        let expected = ["a", "b", "c"].map(|n| (n.to_owned(), n.to_owned()));
+        let expected = [0, 1, 2].map(|i| (names[i].to_owned(), ["a", "b", "c"][i].to_owned()));
         assert_eq!(state, BTreeMap::from(expected), "{phase:?} {files:?}");
-        assert_eq!(Journal::load(&journals, &journal.id).unwrap().state, BatchState::Undone);
+        assert_eq!(Journal::load(&journals, &journal.id).unwrap().state, expected_state);
     }
 
     #[test]
@@ -434,6 +545,40 @@ mod tests {
         interrupted(Phase::ToFinal, &[("b", "a"), ("t1", "b"), ("c", "c")]);
         interrupted(Phase::ToFinal, &[("b", "a"), ("a", "b"), ("c", "c")]);
         interrupted(Phase::ToFinal, &[("b", "a"), ("a", "b"), ("d", "c")]);
+    }
+
+    #[test]
+    fn terminar_un_deshacer_interrumpido_marca_el_lote_original() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, journals) = (root.path().join("d"), root.path().join("j"));
+        fs::create_dir(&dir).unwrap();
+        let dir = common_fs::real_path(&dir).unwrap();
+        fs::write(dir.join("d"), "c").unwrap();
+        let mut original =
+            Journal::create(&journals, &dir, None, |_| vec![entry("c", "d", None)]).unwrap();
+        original.state = BatchState::Completed;
+        original.save(&journals).unwrap();
+        let resume = |id: &str| resume_batch(&journals, id, &mut NoProgress, &CancelToken::new());
+        assert!(matches!(resume(&original.id), Err(ExecError::NotInterrupted)));
+
+        let undoing = Journal::create(&journals, &dir, Some(original.id.clone()), |_| {
+            vec![entry("d", "c", None)]
+        })
+        .unwrap();
+        // El nombre de destino lo ocupa otro archivo: no se toca nada.
+        fs::write(dir.join("c"), "ajeno").unwrap();
+        fs::write(dir.join("d"), "c").unwrap();
+        assert!(matches!(resume(&undoing.id), Err(ExecError::Blocked(_))));
+        assert_eq!(fs::read_to_string(dir.join("c")).unwrap(), "ajeno");
+        fs::rename(dir.join("c"), dir.join("ajeno")).unwrap();
+
+        resume(&undoing.id).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("c")).unwrap(), "c");
+        assert_eq!(Journal::load(&journals, &original.id).unwrap().state, BatchState::Undone);
+        assert_eq!(
+            crate::batch_files(&journals, &undoing.id).unwrap(),
+            [("d".to_owned(), "c".to_owned())]
+        );
     }
 
     #[test]

@@ -1,0 +1,28 @@
+[package]
+name = "renombrador-gui"
+description = "Interfaz gráfica (Tauri v2) del renombrador masivo."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+common-core.workspace = true
+common-fs.workspace = true
+renombrador-core.workspace = true
+image.workspace = true
+rayon.workspace = true
+serde.workspace = true
+tauri = { version = "2.13.1", features = [] }
+tauri-plugin-dialog = "2.9.0"
+# Dos ventanas a la vez podrían «recuperar» un lote que la otra está ejecutando.
+tauri-plugin-single-instance = "2.5.5"
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

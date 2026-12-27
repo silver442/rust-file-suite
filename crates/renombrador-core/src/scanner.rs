@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering as Atomic};
 use std::time::SystemTime;
@@ -27,6 +28,18 @@ impl ItemId {
     pub(crate) fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Atomic::Relaxed))
+    }
+}
+
+impl FromStr for ItemId {
+    type Err = ();
+
+    /// Solo cifras: `parse` admitiría también «+12».
+    fn from_str(text: &str) -> Result<Self, ()> {
+        if !text.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(());
+        }
+        text.parse().map(Self).map_err(|_| ())
     }
 }
 

@@ -9,7 +9,7 @@
 //! - [`executor`] y [`journal`]: renombrar todo o nada, y deshacerlo después.
 //!
 //! Flujo: [`Folder::scan`] -> [`plan`] (vista previa) -> [`execute`] ->
-//! [`undo_batch`]. Es nativo (`std::fs`, rayon, `common-fs`); `pattern`,
+//! [`undo_batch`] (o [`resume_batch`], si se interrumpió). Es nativo (`std::fs`, rayon, `common-fs`); `pattern`,
 //! `rules` y `tokens` no hacen E/S.
 #![forbid(unsafe_code)]
 
@@ -22,8 +22,8 @@ pub mod rules;
 pub mod scanner;
 pub mod tokens;
 
-pub use executor::{BatchReport, ExecError, execute, undo_batch};
-pub use journal::{BatchState, BatchSummary, recent_batches};
+pub use executor::{BatchReport, ExecError, execute, resume_batch, undo_batch};
+pub use journal::{BatchState, BatchSummary, batch_files, recent_batches};
 pub use metadata::{Date, Orientation};
 pub use pattern::{Suggestion, detect};
 pub use planner::{
