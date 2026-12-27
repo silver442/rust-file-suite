@@ -162,6 +162,47 @@ fn imagenes_redimensionadas_y_recomprimidas() {
     }
 }
 
+#[test]
+fn webp_exactos_y_similares_con_jpg_y_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |n: &str| dir.path().join(n);
+    let original = scene(1, 400, 300);
+    original.save(at("grande.webp")).unwrap();
+    fs::copy(at("grande.webp"), at("grande-copia.webp")).unwrap();
+    save_jpeg(&original.resize_exact(320, 240, FilterType::Lanczos3), &at("media.jpg"), 60);
+    original.resize_exact(160, 120, FilterType::Lanczos3).save(at("chica.png")).unwrap();
+    scene(2, 400, 300).save(at("distinta.webp")).unwrap();
+
+    let kinds = vec![FileKind::Webp];
+    let exact = run(&Options { kinds, ..options(dir.path()) });
+    assert_eq!((exact.files, exact.groups.len()), (3, 1));
+    assert_eq!(names(&exact.groups[0]), ["grande-copia.webp", "grande.webp"]);
+    assert!(exact.groups[0].files.iter().all(|f| f.dimensions == Some((400, 300))));
+
+    let out = run(&Options { similarity: Some(Similarity::Strict), ..options(dir.path()) });
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!(out.groups.len(), 2);
+    let similar = &out.groups[1];
+    assert_eq!(similar.kind, GroupKind::Similar);
+    assert_eq!(names(similar), ["chica.png", "grande-copia.webp", "media.jpg"]);
+    let best = keeper(similar, KeepRule::HighestResolution).unwrap();
+    assert_eq!((best.kind, best.dimensions), (FileKind::Webp, Some((400, 300))));
+}
+
+/// `image` solo codifica WebP sin pérdida, así que esta muestra (una escena
+/// sintética, con su JPG) se generó con el `canvas` de un navegador.
+#[test]
+fn webp_con_perdida() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.webp"), include_bytes!("data/con_perdida.webp")).unwrap();
+    fs::write(dir.path().join("a.jpg"), include_bytes!("data/con_perdida.jpg")).unwrap();
+    let out = run(&Options { similarity: Some(Similarity::Strict), ..options(dir.path()) });
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!(out.groups.len(), 1);
+    assert_eq!(names(&out.groups[0]), ["a.jpg", "a.webp"]);
+    assert!(out.groups[0].files.iter().all(|f| f.dimensions == Some((320, 240))));
+}
+
 /// Cancela al empezar la fase indicada.
 struct CancelAt(&'static str, CancelToken);
 

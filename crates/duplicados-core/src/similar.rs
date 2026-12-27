@@ -58,7 +58,8 @@ pub struct Fingerprint {
     pub hash: Option<u64>,
 }
 
-/// Huella y dimensiones de un JPG o PNG (el formato se detecta por contenido).
+/// Huella y dimensiones de un JPG, PNG o WebP (el formato se detecta por
+/// contenido). De un WebP animado solo cuenta el primer fotograma.
 pub fn fingerprint(path: &Path, size: u64) -> io::Result<(Fingerprint, Option<SystemTime>)> {
     let (file, modified) = open_checked(path, size)?;
     let mut reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;

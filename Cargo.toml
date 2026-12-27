@@ -12,7 +12,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 blake3 = "1.8.9"
 # Solo los decodificadores que usa el detector de similares.
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 rayon = "1.12.0"
 tempfile = "3.27.0"
 # Mínimo 5.4.2: es la versión que, si no puede reciclar un archivo, falla y lo
@@ -38,5 +38,6 @@ unsafe_code = "deny"
 [profile.dev.package]
 blake3 = { opt-level = 3 }
 image = { opt-level = 3 }
+image-webp = { opt-level = 3 }
 png = { opt-level = 3 }
 zune-jpeg = { opt-level = 3 }

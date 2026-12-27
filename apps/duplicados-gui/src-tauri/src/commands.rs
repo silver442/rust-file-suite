@@ -10,12 +10,15 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use common_core::CancelToken;
+use common_fs::is_unchanged;
 use duplicados_core::{Group, GroupKind, KeepRule, groups};
 use tauri::async_runtime::spawn_blocking;
+use tauri::http::{Request, Response};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::media;
 use crate::progress::{ChannelProgress, ProgressEvent};
 use crate::session::{self, QuarantineChoice, RemovalSummary, ScanRequest, ScanSummary};
 
@@ -90,6 +93,16 @@ pub fn cancel_scan(state: State<'_, AppState>) -> bool {
     }
 }
 
+/// Olvida el último análisis: sus ids dejan de valer para todo.
+#[tauri::command]
+pub fn clear_results(state: State<'_, AppState>) -> Result<(), String> {
+    let _busy = Busy::acquire(&state, CancelToken::new())?;
+    state.groups.lock().map_err(|e| e.to_string())?.clear();
+    state.roots.lock().map_err(|e| e.to_string())?.clear();
+    state.quarantines.lock().map_err(|e| e.to_string())?.clear();
+    Ok(())
+}
+
 /// Ids que sobran al aplicar `rule`; `only` limita el tipo de grupo.
 #[tauri::command]
 pub fn auto_select(
@@ -118,6 +131,33 @@ pub fn authorize_previews(
         .filter(|f| f.kind.is_image() && scope.allow_file(&f.path).is_ok())
         .map(|f| f.id)
         .collect())
+}
+
+/// Atiende el protocolo `duplicados-media`: un MP4 o MP3 del último análisis,
+/// por id. El `Mutex` se suelta antes de leer del disco.
+pub fn serve_media(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let state = app.state::<AppState>();
+    let file = media::parse_id(request.uri().path())
+        .and_then(|id| media::find(&state.groups.lock().ok()?, id));
+    media::respond(request, file)
+}
+
+/// Abre un MP4 o MP3 del último análisis con el programa predeterminado, para
+/// cuando la ventana no puede reproducirlo.
+#[tauri::command]
+pub async fn open_media(app: AppHandle, state: State<'_, AppState>, id: u32) -> Result<(), String> {
+    let file = media::find(&state.groups.lock().map_err(|e| e.to_string())?, id)
+        .ok_or("ese archivo no es un video ni un audio del último análisis")?;
+    spawn_blocking(move || {
+        if !is_unchanged(&file.path, file.size, file.modified).unwrap_or(false) {
+            return Err("el archivo cambió o ya no existe desde el análisis".to_string());
+        }
+        app.opener()
+            .open_path(file.path.to_string_lossy(), None::<&str>)
+            .map_err(|e| format!("no se pudo abrir: {e}"))
+    })
+    .await
+    .map_err(worker_failed)?
 }
 
 /// Una cuarentena propuesta por cada unidad sin Papelera que haya en `ids`.

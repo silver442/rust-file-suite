@@ -2,9 +2,13 @@
 // archivos se identifican por id: la única ruta que envía la ventana es la
 // carpeta donde crear la cuarentena, y el backend la valida.
 
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 
-export type FileKind = "jpg" | "png" | "pdf" | "mp4" | "mp3";
+export type FileKind = "jpg" | "png" | "webp" | "pdf" | "mp4" | "mp3";
+/** Como `FileKind::is_image`: los formatos que se comparan por aspecto. */
+const IMAGE_KINDS: readonly FileKind[] = ["jpg", "png", "webp"];
+/** ¿Los formatos elegidos incluyen imágenes? Ninguno elegido = todos. */
+export const includesImages = (kinds: ReadonlySet<FileKind>) => kinds.size === 0 || IMAGE_KINDS.some((k) => kinds.has(k));
 export type GroupKind = "exact" | "similar";
 export type Similarity = "strict" | "balanced" | "wide";
 export type KeepRule = "oldest" | "newest" | "shortestPath" | "highestResolution";
@@ -97,7 +101,11 @@ export type ProgressEvent =
   | { event: "update"; data: { done: number; total: number | null; items: number } }
   | { event: "end" };
 
+/** Análisis iniciados desde que se abrió la ventana; ver `mediaUrl`. */
+let scans = 0;
+
 export function startScan(request: ScanRequest, onProgress: (e: ProgressEvent) => void): Promise<ScanSummary> {
+  scans += 1;
   const channel = new Channel<ProgressEvent>();
   channel.onmessage = onProgress;
   return invoke<ScanSummary>("start_scan", { request, onProgress: channel });
@@ -105,12 +113,24 @@ export function startScan(request: ScanRequest, onProgress: (e: ProgressEvent) =
 
 export const cancelScan = () => invoke<boolean>("cancel_scan");
 
+/** Olvida el último análisis en el backend: sus ids dejan de valer. */
+export const clearResults = () => invoke<void>("clear_results");
+
 /** Ids que sobran al aplicar la regla (la lógica está en duplicados-core). */
 export const autoSelect = (rule: KeepRule, only: GroupKind | null) =>
   invoke<number[]>("auto_select", { rule, only });
 
 /** Autoriza las imágenes de un grupo en `asset:` y devuelve sus ids. */
 export const authorizePreviews = (group: number) => invoke<number[]>("authorize_previews", { group });
+
+/** URL de un MP4 o MP3 del último análisis (src-tauri/src/media.rs). Los ids se
+ *  repiten entre análisis y WebView2 reutiliza en memoria los medios de una
+ *  misma URL, aunque reciba `no-store`: sin el número de análisis (que el
+ *  backend ignora) podría mostrar el video de otro archivo. */
+export const mediaUrl = (id: number) => `${convertFileSrc(String(id), "duplicados-media")}?analisis=${scans}`;
+
+/** Abre un MP4 o MP3 con el programa predeterminado de Windows. */
+export const openMedia = (id: number) => invoke<void>("open_media", { id });
 
 /** Una propuesta por cada unidad sin Papelera que haya en `ids`. */
 export const suggestQuarantines = (ids: number[]) => invoke<QuarantineChoice[]>("suggest_quarantines", { ids });

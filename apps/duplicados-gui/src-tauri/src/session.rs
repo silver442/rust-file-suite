@@ -679,10 +679,10 @@ mod tests {
     #[test]
     fn la_peticion_usa_los_nombres_del_frontend() {
         let request: ScanRequest = serde_json::from_str(
-            r#"{"roots":["C:\\a"],"kinds":["jpg","mp3"],"minSize":10,"similarity":"balanced"}"#,
+            r#"{"roots":["C:\\a"],"kinds":["jpg","webp","mp3"],"minSize":10,"similarity":"balanced"}"#,
         )
         .unwrap();
-        assert_eq!(request.kinds, [FileKind::Jpg, FileKind::Mp3]);
+        assert_eq!(request.kinds, [FileKind::Jpg, FileKind::Webp, FileKind::Mp3]);
         assert_eq!(request.similarity, Some(Similarity::Balanced));
 
         let choice: QuarantineChoice =

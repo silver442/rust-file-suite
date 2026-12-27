@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import type { FileKind, Similarity } from "../api";
+import { type FileKind, type Similarity, includesImages } from "../api";
 import { HelpTooltip, type TooltipAlign } from "./HelpTooltip";
 
-const KINDS: FileKind[] = ["jpg", "png", "pdf", "mp4", "mp3"];
+const KINDS: FileKind[] = ["jpg", "png", "webp", "pdf", "mp4", "mp3"];
 
 const KB = 1024;
 const MIN_SIZES = [
@@ -33,7 +33,7 @@ const LEVELS: { id: Similarity; title: string; help: string; align: TooltipAlign
 ];
 
 const SIMILAR_HELP =
-  "Compara el aspecto de las fotos JPG y PNG con una huella perceptual (pHash), aunque cambien el tamaño, el formato o la compresión. Tarda más porque abre cada imagen.";
+  "Compara el aspecto de las fotos JPG, PNG y WebP con una huella perceptual (pHash), aunque cambien el tamaño, el formato o la compresión. Tarda más porque abre cada imagen.";
 const MIN_HELP = "Los archivos más pequeños se ignoran. Un mínimo evita revisar miniaturas e íconos.";
 
 export type MinSize = number | "custom";
@@ -62,8 +62,8 @@ export const chip = (active: boolean) =>
   }`;
 
 export function ScanConfig(p: Props) {
-  // Sin JPG ni PNG entre los formatos, no hay imágenes que comparar.
-  const noImages = p.kinds.size > 0 && !p.kinds.has("jpg") && !p.kinds.has("png");
+  // Sin formatos de imagen elegidos, no hay imágenes que comparar.
+  const noImages = !includesImages(p.kinds);
   const similarOn = p.similar && !noImages;
 
   return (
@@ -140,7 +140,7 @@ export function ScanConfig(p: Props) {
             aria-checked={similarOn}
             onClick={() => p.onSimilar(!p.similar)}
             disabled={p.disabled || noImages}
-            title={noImages ? "Requiere el formato JPG o PNG" : undefined}
+            title={noImages ? "Requiere el formato JPG, PNG o WebP" : undefined}
             className="flex items-center gap-2 py-1 text-sm text-slate-300 disabled:opacity-40"
           >
             <span className={`relative h-5 w-9 rounded-full transition ${similarOn ? "bg-sky-500" : "bg-slate-700"}`}>

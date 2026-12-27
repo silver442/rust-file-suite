@@ -23,6 +23,15 @@ const DATE = new Intl.DateTimeFormat("es", { dateStyle: "medium", timeStyle: "sh
 
 export const formatDate = (ms: number | null) => (ms === null ? "—" : DATE.format(ms));
 
+/** `84` -> "01:24"; `3723` -> "1:02:03". `null` si no se conoce. */
+export function formatDuration(seconds: number): string | null {
+  if (!Number.isFinite(seconds)) return null;
+  const total = Math.round(seconds);
+  const two = (n: number) => String(n).padStart(2, "0");
+  const [h, m, s] = [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60];
+  return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
+}
+
 /** `plural(1, "archivo")` -> "1 archivo"; `plural(2, "archivo")` -> "2 archivos". */
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 

@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   type FileKind,
@@ -10,7 +11,9 @@ import {
   type Similarity,
   autoSelect,
   cancelScan,
+  clearResults,
   errorText,
+  includesImages,
   openQuarantine,
   removeFiles,
   startScan,
@@ -78,7 +81,7 @@ export default function App() {
     return Number.isFinite(kb) && kb > 0 ? kb * 1024 : 0;
   }, [minSize, customKb]);
 
-  const wantsImages = kinds.size === 0 || kinds.has("jpg") || kinds.has("png");
+  const wantsImages = includesImages(kinds);
   const scanSimilar = similar && wantsImages;
 
   async function addFolders() {
@@ -104,13 +107,30 @@ export default function App() {
     setEmptied(new Set());
   }
 
-  async function scan() {
+  /** Quita de la ventana todo lo del último análisis. */
+  function resetResults() {
     setError(null);
     setSummary(null);
     setRemoved(null);
     showResults(null);
     setCurrentId(null);
     setTab("all");
+  }
+
+  /** «Limpiar todo»: como al abrir la app, salvo la configuración. */
+  async function clearAll() {
+    try {
+      await clearResults();
+      setFolders([]);
+      setChoices([]);
+      resetResults();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
+
+  async function scan() {
+    resetResults();
     setCancelling(false);
     setProgress(NO_PROGRESS);
     setActivity("scanning");
@@ -195,7 +215,9 @@ export default function App() {
   async function remove() {
     setRemovalError(null);
     setRemoved(null);
-    setActivity("removing");
+    // Síncrono: desmonta los reproductores, que sueltan sus archivos, antes de
+    // moverlos. Si no, WebView2 podría estar leyendo alguno.
+    flushSync(() => setActivity("removing"));
     try {
       const result = await removeFiles([...marked], [...emptied], choices);
       setRemoved(result);
@@ -236,6 +258,7 @@ export default function App() {
           disabled={busy}
           onAdd={addFolders}
           onRemove={(f) => setFolders((prev) => prev.filter((x) => x !== f))}
+          onClear={clearAll}
         />
 
         <ScanConfig

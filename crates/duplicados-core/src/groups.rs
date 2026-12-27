@@ -14,19 +14,22 @@ use serde::{Deserialize, Serialize};
 pub enum FileKind {
     Jpg,
     Png,
+    Webp,
     Pdf,
     Mp4,
     Mp3,
 }
 
 impl FileKind {
-    pub const ALL: [Self; 5] = [Self::Jpg, Self::Png, Self::Pdf, Self::Mp4, Self::Mp3];
+    pub const ALL: [Self; 6] =
+        [Self::Jpg, Self::Png, Self::Webp, Self::Pdf, Self::Mp4, Self::Mp3];
 
     /// Tipo según la extensión, sin distinguir mayúsculas.
     pub fn from_path(path: &Path) -> Option<Self> {
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "jpg" | "jpeg" => Some(Self::Jpg),
             "png" => Some(Self::Png),
+            "webp" => Some(Self::Webp),
             "pdf" => Some(Self::Pdf),
             "mp4" => Some(Self::Mp4),
             "mp3" => Some(Self::Mp3),
@@ -35,7 +38,7 @@ impl FileKind {
     }
 
     pub fn is_image(self) -> bool {
-        matches!(self, Self::Jpg | Self::Png)
+        matches!(self, Self::Jpg | Self::Png | Self::Webp)
     }
 }
 
@@ -313,6 +316,7 @@ mod tests {
         let kind = |p: &str| FileKind::from_path(Path::new(p));
         assert_eq!(kind("a.JPEG"), Some(FileKind::Jpg));
         assert_eq!(kind("a.b.Mp3"), Some(FileKind::Mp3));
+        assert_eq!(kind("a.WebP"), Some(FileKind::Webp));
         assert_eq!(kind("a.txt"), None);
         assert_eq!(kind("png"), None);
     }

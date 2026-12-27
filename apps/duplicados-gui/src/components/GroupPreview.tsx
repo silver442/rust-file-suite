@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { type DupFile, type Group, authorizePreviews } from "../api";
-import { fileName, formatDate, formatSize } from "../format";
+import { fileName, formatDate, formatDuration, formatSize } from "../format";
+import { type MediaInfo, MediaPlayer } from "./MediaPlayer";
 
 interface Props {
   group: Group;
@@ -10,6 +11,7 @@ interface Props {
   saved: ReadonlySet<number>;
   /** El usuario confirmó que este grupo se quede sin archivos. */
   emptied: boolean;
+  /** Se están moviendo archivos: además, se cierran los reproductores. */
   disabled: boolean;
   onToggle: (id: number) => void;
 }
@@ -18,6 +20,8 @@ interface Props {
 export function GroupPreview({ group, marked, saved, emptied, disabled, onToggle }: Props) {
   const [allowed, setAllowed] = useState<ReadonlySet<number>>(new Set());
   const [broken, setBroken] = useState<ReadonlySet<number>>(new Set());
+  const [media, setMedia] = useState<ReadonlyMap<number, MediaInfo>>(new Map());
+  const onInfo = (id: number, info: MediaInfo) => setMedia((prev) => new Map(prev).set(id, info));
   const key = group.files.map((f) => f.id).join();
 
   // El scope de `asset:` arranca vacío: el backend autoriza, una por una, las
@@ -62,7 +66,9 @@ export function GroupPreview({ group, marked, saved, emptied, disabled, onToggle
               }`}
             >
               <div className="flex h-44 items-center justify-center bg-slate-900/60">
-                {allowed.has(f.id) && !broken.has(f.id) ? (
+                {(f.kind === "mp4" || f.kind === "mp3") && !disabled ? (
+                  <MediaPlayer file={f} onInfo={onInfo} className={isMarked ? "opacity-40" : ""} />
+                ) : allowed.has(f.id) && !broken.has(f.id) ? (
                   <img
                     src={convertFileSrc(f.path)}
                     alt={fileName(f.path)}
@@ -93,7 +99,7 @@ export function GroupPreview({ group, marked, saved, emptied, disabled, onToggle
                 />
                 {!isMarked ? "Se conserva" : f.quarantineRoot ? `A cuarentena en ${f.quarantineRoot}` : "A la Papelera"}
               </label>
-              <Details file={f} />
+              <Details file={f} media={media.get(f.id)} />
               {group.kind === "similar" && saved.has(f.id) && (
                 <p className="px-3 pb-3 text-xs text-slate-500">Se conserva una copia exacta en otro lugar.</p>
               )}
@@ -105,12 +111,13 @@ export function GroupPreview({ group, marked, saved, emptied, disabled, onToggle
   );
 }
 
-function Details({ file: f }: { file: DupFile }) {
+function Details({ file: f, media }: { file: DupFile; media?: MediaInfo }) {
+  const [width, height] = [f.width ?? media?.width, f.height ?? media?.height];
+  const duration = media ? formatDuration(media.duration) : null;
   const rows: [string, string][] = [
     ["Formato", f.kind.toUpperCase()],
-    ...(f.width !== null && f.height !== null
-      ? ([["Resolución", `${f.width} × ${f.height}`]] as [string, string][])
-      : []),
+    ...(width && height ? ([["Resolución", `${width} × ${height}`]] as [string, string][]) : []),
+    ...(duration ? ([["Duración", duration]] as [string, string][]) : []),
     ["Peso", formatSize(f.size)],
     ["Modificado", formatDate(f.modifiedMs)],
     ["Creado", formatDate(f.createdMs)],
