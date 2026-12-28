@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permisos de la ventana principal: solo el núcleo de Tauri. Los selectores de archivos y carpetas los abre el backend, así que la ventana nunca maneja rutas.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

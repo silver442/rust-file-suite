@@ -1,0 +1,27 @@
+[package]
+name = "optimizador-gui"
+description = "Interfaz gráfica (Tauri v2) del optimizador de imágenes y PDF."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+common-core.workspace = true
+common-fs.workspace = true
+optimizador-core.workspace = true
+serde.workspace = true
+tauri = { version = "2.13.1", features = [] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-single-instance = "2.5.5"
+
+[dev-dependencies]
+image.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

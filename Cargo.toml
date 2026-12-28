@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "apps/recuperador", "apps/recuperador-gui/src-tauri", "apps/duplicados-gui/src-tauri", "apps/renombrador-gui/src-tauri"]
+members = ["crates/*", "apps/recuperador", "apps/recuperador-gui/src-tauri", "apps/duplicados-gui/src-tauri", "apps/renombrador-gui/src-tauri", "apps/optimizador-gui/src-tauri"]
 
 # Claves que heredan todos los miembros con `<clave>.workspace = true`.
 [workspace.package]
@@ -41,6 +41,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_IO", "Win32_System_I
 common-core = { path = "crates/common-core" }
 common-fs = { path = "crates/common-fs" }
 duplicados-core = { path = "crates/duplicados-core" }
+optimizador-core = { path = "crates/optimizador-core" }
 recuperador-core = { path = "crates/recuperador-core" }
 renombrador-core = { path = "crates/renombrador-core" }
 

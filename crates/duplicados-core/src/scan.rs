@@ -86,7 +86,7 @@ pub fn scan(
     }
     out.files = files.len();
     out.links_skipped = walk.links_skipped;
-    out.cloud_skipped = walk.cloud_skipped;
+    out.cloud_skipped = walk.cloud_only.len();
     out.quarantines_skipped = walk.quarantines_skipped;
     out.errors = walk.errors;
     if cancel.is_cancelled() {

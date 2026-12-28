@@ -33,6 +33,11 @@ impl FileKind {
         }
     }
 
+    /// Formato real, según los primeros bytes.
+    pub fn from_content(data: &[u8]) -> Option<Self> {
+        crate::container::sniff(data)
+    }
+
     pub fn is_image(self) -> bool {
         self != Self::Pdf
     }
@@ -77,6 +82,12 @@ impl IntakeItem {
     pub fn name(&self) -> String {
         self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
+
+    /// Ahora mismo solo está en la nube: leerlo lo descargaría. Se consulta
+    /// cada vez porque OneDrive puede liberar o traer un archivo ya añadido.
+    pub fn is_cloud_only(&self) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|meta| common_fs::is_cloud_only(&meta))
+    }
 }
 
 /// Qué pasó con lo que se añadió.
@@ -89,8 +100,9 @@ pub struct AddReport {
     pub unsupported: usize,
     /// Enlaces simbólicos y junctions, que no se siguen.
     pub links_skipped: usize,
-    /// Archivos solo en la nube: leerlos los descargaría.
-    pub cloud_skipped: usize,
+    /// De los añadidos, los que solo están en la nube. No se leen nunca: hacerlo
+    /// los descargaría.
+    pub cloud_only: usize,
     /// Rutas que no se admiten (carpetas del sistema, cuarentenas...) o que no
     /// se pudieron leer.
     pub errors: Vec<PathError>,
@@ -98,7 +110,7 @@ pub struct AddReport {
 }
 
 /// Los archivos cargados en la sesión.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Intake {
     items: Vec<IntakeItem>,
     index: HashMap<ItemId, usize>,
@@ -135,8 +147,6 @@ impl Intake {
                 report.links_skipped += 1;
             } else if meta.is_dir() {
                 self.add_folder(path, subfolders, cancel, &mut folders, &mut report);
-            } else if common_fs::is_cloud_only(&meta) {
-                report.cloud_skipped += 1;
             } else {
                 let entry = FileEntry {
                     path: path.clone(),
@@ -144,7 +154,7 @@ impl Intake {
                     modified: meta.modified().ok(),
                     created: None,
                 };
-                self.add_file(entry, &mut folders, &mut report);
+                self.add_file(entry, common_fs::is_cloud_only(&meta), &mut folders, &mut report);
             }
         }
         report
@@ -167,34 +177,29 @@ impl Intake {
         };
         let mut files = Vec::new();
         if subfolders {
-            let walk = common_fs::walk_files(&[folder], cancel, |file| files.push(file));
+            let walk = common_fs::walk_files(&[folder], cancel, |file| files.push((file, false)));
+            files.extend(walk.cloud_only.into_iter().map(|file| (file, true)));
             report.errors.extend(walk.errors);
             report.links_skipped += walk.links_skipped;
-            report.cloud_skipped += walk.cloud_skipped;
             report.cancelled |= walk.cancelled;
         } else {
             match common_fs::list_folder(&folder) {
                 Ok(listing) => {
                     report.errors.extend(listing.errors);
-                    for file in listing.files {
-                        if file.cloud_only {
-                            report.cloud_skipped += 1;
-                        } else {
-                            files.push(file.entry);
-                        }
-                    }
+                    files.extend(listing.files.into_iter().map(|f| (f.entry, f.cloud_only)));
                 }
                 Err(e) => report.errors.push(PathError::new(folder, e)),
             }
         }
-        for file in files {
-            self.add_file(file, folders, report);
+        for (file, cloud_only) in files {
+            self.add_file(file, cloud_only, folders, report);
         }
     }
 
     fn add_file(
         &mut self,
         file: FileEntry,
+        cloud_only: bool,
         folders: &mut HashMap<PathBuf, bool>,
         report: &mut AddReport,
     ) {
@@ -202,7 +207,7 @@ impl Intake {
             report.unsupported += 1;
             return;
         };
-        let path = match common_fs::real_path(&file.path) {
+        let path = match real_path(&file.path, cloud_only) {
             Ok(path) => path,
             Err(e) => {
                 report.errors.push(PathError::new(file.path, e));
@@ -230,6 +235,7 @@ impl Intake {
         self.index.insert(id, self.items.len());
         self.items.push(IntakeItem { id, path, kind, size: file.size, modified: file.modified });
         report.added.push(id);
+        report.cloud_only += usize::from(cloud_only);
     }
 
     pub fn items(&self) -> &[IntakeItem] {
@@ -250,5 +256,14 @@ impl Intake {
 
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+}
+
+/// Resolver la ruta abre el archivo, y abrir uno que solo está en la nube puede
+/// descargarlo: de esos se resuelve la carpeta.
+fn real_path(path: &Path, cloud_only: bool) -> std::io::Result<PathBuf> {
+    match (cloud_only, path.parent(), path.file_name()) {
+        (true, Some(parent), Some(name)) => Ok(common_fs::real_path(parent)?.join(name)),
+        _ => common_fs::real_path(path),
     }
 }

@@ -16,7 +16,7 @@ use crate::container::{self, Keep, inflate};
 use crate::image_opt::{Output, check, decode, encode_jpeg, guarded, shrink};
 use crate::intake::FileKind;
 use crate::jpeg;
-use crate::metadata::{MetaKind, Profile};
+use crate::metadata::{ExifInfo, MetaKind, Profile};
 use crate::options::{Mode, Notice, Options, PixelChange};
 
 /// Un flujo no se descomprime más allá de esto: uno pequeño y malicioso
@@ -169,33 +169,71 @@ pub(crate) fn xmp(doc: &Document) -> Option<Vec<u8>> {
     stream.get_plain_content_with_limit(MAX_STREAM).ok()
 }
 
+/// Claves del diccionario de información que sobreviven; `None` son todas.
+/// Además de las estándar puede haber otras propias (empresa, rutas...).
+pub(crate) fn kept_info(profile: Profile) -> Option<&'static [&'static [u8]]> {
+    match profile {
+        Profile::ConservarUtiles => None,
+        Profile::Privacidad => {
+            Some(&[b"Title", b"Subject", b"Keywords", b"CreationDate", b"ModDate", b"Trapped"])
+        }
+        Profile::LimpiarTodo => Some(&[]),
+    }
+}
+
+pub(crate) fn info_kind(key: &[u8]) -> MetaKind {
+    match key {
+        b"Author" => MetaKind::Author,
+        b"Creator" | b"Producer" => MetaKind::Software,
+        b"CreationDate" | b"ModDate" => MetaKind::Date,
+        b"Title" | b"Subject" | b"Keywords" => MetaKind::Description,
+        _ => MetaKind::Other,
+    }
+}
+
+/// El XMP se conserva: un respaldo en PDF/A lo necesita para seguir siéndolo.
+pub(crate) fn keeps_xmp(xmp: Option<&[u8]>, profile: Profile) -> bool {
+    profile == Profile::ConservarUtiles && xmp.is_some_and(|x| contains(x, b"pdfaid"))
+}
+
+/// Metadatos de las fotos incrustadas, que son JPEG completos.
+#[derive(Debug, Default)]
+pub(crate) struct EmbeddedMetadata {
+    pub images: usize,
+    pub bytes: usize,
+    pub gps: bool,
+}
+
+pub(crate) fn embedded_metadata(doc: &Document) -> EmbeddedMetadata {
+    let mut found = EmbeddedMetadata::default();
+    for stream in doc.objects.values().filter_map(|o| o.as_stream().ok()) {
+        if !is_image(stream) || single_filter(stream) != Some(b"DCTDecode") {
+            continue;
+        }
+        let Ok(blocks) = container::read(FileKind::Jpeg, &stream.content) else { continue };
+        if blocks.total > 0 {
+            found.images += 1;
+            found.bytes += blocks.total;
+            found.gps |= blocks.xmp_contains("GPSLatitude") || ExifInfo::read(&blocks).has_gps;
+        }
+    }
+    found
+}
+
 fn clean(doc: &mut Document, profile: Profile, notices: &mut Vec<Notice>) -> Vec<MetaKind> {
     use MetaKind::*;
     let mut removed = Vec::new();
     let xmp = xmp(doc);
     let pdf_a = xmp.as_ref().is_some_and(|x| contains(x, b"pdfaid"));
 
-    // Lo que sobrevive del diccionario de información. Además de las claves
-    // estándar puede haber otras propias (empresa, rutas de origen...).
-    let kept: Option<&[&[u8]]> = match profile {
-        Profile::ConservarUtiles => None,
-        Profile::Privacidad => Some(&[b"Title", b"Subject", b"Keywords", b"CreationDate", b"ModDate", b"Trapped"]),
-        Profile::LimpiarTodo => Some(&[]),
-    };
-    if let (Some(kept), Some(info)) = (kept, info(doc)) {
+    if let (Some(kept), Some(info)) = (kept_info(profile), info(doc)) {
         let mut info = info.clone();
         for (key, value) in info.iter() {
             let empty = value.as_str().is_ok_and(<[u8]>::is_empty);
             if kept.contains(&key.as_slice()) || empty {
                 continue;
             }
-            removed.push(match key.as_slice() {
-                b"Author" => Author,
-                b"Creator" | b"Producer" => Software,
-                b"CreationDate" | b"ModDate" => Date,
-                b"Title" | b"Subject" | b"Keywords" => Description,
-                _ => Other,
-            });
+            removed.push(info_kind(key));
         }
         let extra: Vec<Vec<u8>> =
             info.iter().map(|(k, _)| k.clone()).filter(|k| !kept.contains(&k.as_slice())).collect();
@@ -210,8 +248,7 @@ fn clean(doc: &mut Document, profile: Profile, notices: &mut Vec<Notice>) -> Vec
         }
     }
 
-    // Un respaldo en PDF/A tiene que seguir siéndolo, y para eso necesita su XMP.
-    let keep_xmp = pdf_a && profile == Profile::ConservarUtiles;
+    let keep_xmp = keeps_xmp(xmp.as_deref(), profile);
     let private = profile != Profile::ConservarUtiles;
     let metadata: HashSet<ObjectId> = doc
         .objects

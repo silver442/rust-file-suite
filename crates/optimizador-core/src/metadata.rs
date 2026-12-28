@@ -23,6 +23,10 @@ pub enum Profile {
     LimpiarTodo,
 }
 
+impl Profile {
+    pub const ALL: [Self; 3] = [Self::ConservarUtiles, Self::Privacidad, Self::LimpiarTodo];
+}
+
 /// Tipos de metadatos, para contar qué se quitó.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,7 +86,7 @@ pub(crate) struct ExifInfo {
 }
 
 /// Un EXIF dañado se lee hasta donde se pueda.
-fn parse(tiff: &[u8]) -> Option<Exif> {
+pub(crate) fn parse(tiff: &[u8]) -> Option<Exif> {
     panic::catch_unwind(|| {
         let mut reader = exif::Reader::new();
         reader.continue_on_error(true);
@@ -103,15 +107,6 @@ impl ExifInfo {
         let Some(exif) = blocks.exif.as_deref().and_then(parse) else { return empty };
         let text = |tag| exif.get_field(tag, In::PRIMARY).and_then(ascii);
         let field = |tag| exif.get_field(tag, In::PRIMARY);
-        let coordinate = |tag, reference, negative: &str| {
-            let Value::Rational(parts) = &field(tag)?.value else { return None };
-            let [d, m, s] = [0, 1, 2].map(|i| parts.get(i).map_or(0.0, |r| r.to_f64()));
-            let degrees = d + m / 60.0 + s / 3600.0;
-            let sign = if text(reference)?.eq_ignore_ascii_case(negative) { -1.0 } else { 1.0 };
-            degrees.is_finite().then_some(degrees * sign)
-        };
-        let latitude = coordinate(Tag::GPSLatitude, Tag::GPSLatitudeRef, "S");
-        let longitude = coordinate(Tag::GPSLongitude, Tag::GPSLongitudeRef, "W");
         let taken = field(Tag::DateTimeOriginal).and_then(|f| match &f.value {
             Value::Ascii(lines) => exif::DateTime::from_ascii(lines.first()?).ok(),
             _ => None,
@@ -124,7 +119,7 @@ impl ExifInfo {
                 .and_then(|v| u8::try_from(v).ok())
                 .filter(|v| (1..=8).contains(v))
                 .unwrap_or(1),
-            gps: latitude.zip(longitude).map(|(latitude, longitude)| Gps { latitude, longitude }),
+            gps: coordinates(&exif),
             has_gps: exif.fields().any(|f| f.tag.context() == exif::Context::Gps && f.tag != Tag::GPSVersionID),
             camera: Camera {
                 make: text(Tag::Make),
@@ -139,13 +134,28 @@ impl ExifInfo {
     }
 }
 
-fn field_thumbnail(exif: &Exif) -> usize {
+pub(crate) fn coordinates(exif: &Exif) -> Option<Gps> {
+    let coordinate = |tag, reference, negative: &str| {
+        let Value::Rational(parts) = &exif.get_field(tag, In::PRIMARY)?.value else { return None };
+        let [d, m, s] = [0, 1, 2].map(|i| parts.get(i).map_or(0.0, |r| r.to_f64()));
+        let degrees = d + m / 60.0 + s / 3600.0;
+        let reference = exif.get_field(reference, In::PRIMARY).and_then(ascii)?;
+        let sign = if reference.eq_ignore_ascii_case(negative) { -1.0 } else { 1.0 };
+        degrees.is_finite().then_some(degrees * sign)
+    };
+    Some(Gps {
+        latitude: coordinate(Tag::GPSLatitude, Tag::GPSLatitudeRef, "S")?,
+        longitude: coordinate(Tag::GPSLongitude, Tag::GPSLongitudeRef, "W")?,
+    })
+}
+
+pub(crate) fn field_thumbnail(exif: &Exif) -> usize {
     exif.get_field(Tag::JPEGInterchangeFormatLength, In::THUMBNAIL)
         .and_then(|f| f.value.get_uint(0))
         .map_or(0, |n| (n as usize).min(exif.buf().len()))
 }
 
-fn ascii(field: &Field) -> Option<String> {
+pub(crate) fn ascii(field: &Field) -> Option<String> {
     let Value::Ascii(lines) = &field.value else { return None };
     let text = String::from_utf8_lossy(lines.first()?).trim_matches(['\0', ' ']).to_owned();
     (!text.is_empty()).then_some(text)

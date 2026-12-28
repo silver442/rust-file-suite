@@ -7,10 +7,12 @@ use std::ops::Range;
 use crate::intake::FileKind;
 use crate::jpeg::{push_segment, segment};
 
-const EXIF: &[u8] = b"Exif\0\0";
-const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-const XMP_EXTENDED: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
-const ICC: &[u8] = b"ICC_PROFILE\0";
+pub(crate) const EXIF: &[u8] = b"Exif\0\0";
+pub(crate) const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+pub(crate) const XMP_EXTENDED: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+pub(crate) const ICC: &[u8] = b"ICC_PROFILE\0";
+/// Clave del `iTXt` que contiene el XMP.
+pub(crate) const XMP_KEY: &str = "XML:com.adobe.xmp";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Contenido máximo de un segmento JPEG.
 const MAX_SEGMENT: usize = 65533;
@@ -110,6 +112,109 @@ pub fn rewrite(kind: FileKind, data: &[u8], keep: &Keep, source: &Blocks) -> io:
     }
 }
 
+/// Un bloque del archivo que no contiene píxeles.
+pub(crate) struct Part<'a> {
+    /// `APP1`, `COM`, `tEXt`, `ICCP`... o [`TRAILER`].
+    pub tag: String,
+    pub body: &'a [u8],
+    /// Lo que ocupa en el archivo, con su cabecera.
+    pub bytes: usize,
+}
+
+/// Etiqueta de los datos que siguen al final de la imagen.
+pub(crate) const TRAILER: &str = "FINAL";
+
+/// Los bloques auxiliares, en el orden del archivo. Omite los que forman parte
+/// de la imagen (tablas, paleta, transparencia, fotogramas).
+pub(crate) fn parts(kind: FileKind, data: &[u8]) -> io::Result<Vec<Part<'_>>> {
+    let name = |tag: &[u8; 4]| tag.iter().map(|&b| char::from(b)).collect::<String>();
+    let (mut parts, trailer): (Vec<Part>, &[u8]) = match kind {
+        FileKind::Jpeg => {
+            let jpeg = split_jpeg(data)?;
+            let segments = jpeg.segments.into_iter().filter_map(|(marker, body)| {
+                let tag = match marker {
+                    0xE0..=0xEF => format!("APP{}", marker - 0xE0),
+                    0xFE => "COM".to_owned(),
+                    _ => return None,
+                };
+                Some(Part { tag, body, bytes: body.len() + 4 })
+            });
+            (segments.collect(), jpeg.trailer)
+        }
+        FileKind::Png => {
+            let (chunks, trailer) = png_chunks(data)?;
+            let image = |tag: &[u8; 4]| {
+                matches!(tag, b"IHDR" | b"PLTE" | b"IDAT" | b"IEND" | b"tRNS" | b"acTL" | b"fcTL" | b"fdAT")
+            };
+            let parts = chunks.into_iter().filter(|(tag, _)| !image(tag));
+            (parts.map(|(tag, body)| Part { tag: name(&tag), body, bytes: body.len() + 12 }).collect(), trailer)
+        }
+        FileKind::Webp => {
+            let (chunks, end) = webp_chunks(data)?;
+            let image = |tag: &[u8; 4]| {
+                matches!(tag, b"VP8X" | b"VP8 " | b"VP8L" | b"ALPH" | b"ANIM" | b"ANMF")
+            };
+            let parts = chunks.into_iter().filter(|(tag, _)| !image(tag)).map(|(tag, range)| {
+                let bytes = range.len() + range.len() % 2 + 8;
+                Part { tag: name(&tag).trim_end().to_owned(), body: &data[range], bytes }
+            });
+            (parts.collect(), &data[end..])
+        }
+        FileKind::Pdf => return Err(invalid("no es una imagen")),
+    };
+    if !trailer.is_empty() {
+        parts.push(Part { tag: TRAILER.to_owned(), body: trailer, bytes: trailer.len() });
+    }
+    Ok(parts)
+}
+
+/// El mismo archivo con los datos de imagen vacíos. Sirve para probar una
+/// limpieza sin copiar la imagen; **no se puede decodificar**.
+pub(crate) fn without_pixels(kind: FileKind, data: &[u8]) -> io::Result<Vec<u8>> {
+    let mut out;
+    match kind {
+        FileKind::Jpeg => {
+            let parts = split_jpeg(data)?;
+            out = vec![0xFF, 0xD8];
+            for (marker, body) in parts.segments {
+                push_segment(&mut out, marker, body);
+            }
+            push_segment(&mut out, 0xDA, &[]);
+            out.extend([0xFF, 0xD9]);
+            out.extend(parts.trailer);
+        }
+        FileKind::Png => {
+            let (chunks, trailer) = png_chunks(data)?;
+            out = PNG_SIGNATURE.to_vec();
+            for (tag, body) in chunks {
+                if !matches!(&tag, b"IDAT" | b"fdAT") {
+                    push_chunk(&mut out, &tag, body);
+                }
+            }
+            out.extend(trailer);
+        }
+        FileKind::Webp => {
+            let (chunks, end) = webp_chunks(data)?;
+            out = b"RIFF\0\0\0\0WEBP".to_vec();
+            for (tag, range) in chunks {
+                let mut body = &data[range];
+                if matches!(&tag, b"VP8 " | b"VP8L" | b"ALPH" | b"ANMF") {
+                    body = &body[..body.len().min(16)]; // las dimensiones van al principio
+                }
+                out.extend(tag);
+                out.extend((body.len() as u32).to_le_bytes());
+                out.extend(body);
+                out.extend(&[0][..body.len() % 2]);
+            }
+            let size = (out.len() - 8) as u32;
+            out[4..8].copy_from_slice(&size.to_le_bytes());
+            out.extend(&data[end..]);
+        }
+        FileKind::Pdf => return Err(invalid("no es una imagen")),
+    }
+    Ok(out)
+}
+
 fn strip_exif_prefix(data: &[u8]) -> &[u8] {
     data.strip_prefix(EXIF).unwrap_or(data)
 }
@@ -174,7 +279,10 @@ fn read_jpeg(data: &[u8]) -> io::Result<Blocks> {
                 blocks.exif.get_or_insert_with(|| body[EXIF.len()..].to_vec());
             }
             0xE1 if body.starts_with(XMP) => blocks.xmp.extend(&body[XMP.len()..]),
-            0xE1 if body.starts_with(XMP_EXTENDED) => blocks.xmp.extend(&body[XMP_EXTENDED.len()..]),
+            0xE1 if body.starts_with(XMP_EXTENDED) => {
+                // Tras el prefijo van 40 bytes: identificador, tamaño y posición.
+                blocks.xmp.extend(body.get(XMP_EXTENDED.len() + 40..).unwrap_or_default());
+            }
             0xE2 if body.starts_with(ICC) && body.len() > 14 => icc.push((body[12], &body[14..])),
             0xED => blocks.iptc.get_or_insert_default().extend(body),
             0xEE if body.starts_with(b"Adobe") => counted = false,
@@ -261,6 +369,27 @@ pub(crate) fn inflate(data: &[u8], limit: u64) -> io::Result<Vec<u8>> {
     if out.len() as u64 > limit { Err(invalid("datos comprimidos demasiado grandes")) } else { Ok(out) }
 }
 
+/// Clave y texto de un bloque `tEXt`, `zTXt` o `iTXt`. `None` si está dañado.
+pub(crate) fn png_text(kind: &[u8; 4], body: &[u8]) -> Option<(String, String)> {
+    let cut = |data: &[u8]| data.iter().position(|&b| b == 0);
+    let latin1 = |data: &[u8]| data.iter().map(|&b| char::from(b)).collect::<String>();
+    let end = cut(body)?;
+    let (key, rest) = (latin1(&body[..end]), &body[end + 1..]);
+    let text = match kind {
+        b"tEXt" => latin1(rest),
+        b"zTXt" => latin1(&inflate(rest.get(1..)?, MAX_INFLATED).ok()?),
+        b"iTXt" => {
+            let (packed, rest) = (*rest.first()? == 1, rest.get(2..)?);
+            let rest = &rest[cut(rest)? + 1..]; // idioma
+            let rest = &rest[cut(rest)? + 1..]; // clave traducida
+            let data = if packed { inflate(rest, MAX_INFLATED).ok()? } else { rest.to_vec() };
+            String::from_utf8_lossy(&data).into_owned()
+        }
+        _ => return None,
+    };
+    Some((key, text))
+}
+
 fn read_png(data: &[u8]) -> io::Result<Blocks> {
     let (chunks, trailer) = png_chunks(data)?;
     let mut blocks =
@@ -278,7 +407,11 @@ fn read_png(data: &[u8]) -> io::Result<Blocks> {
                 let key = body.split(|&b| b == 0).next().unwrap_or_default();
                 let key = String::from_utf8_lossy(key).into_owned();
                 match key.as_str() {
-                    "XML:com.adobe.xmp" => blocks.xmp.extend(body),
+                    // Puede ir comprimido: así también se ve si lleva GPS.
+                    XMP_KEY => match png_text(&kind, body) {
+                        Some((_, xmp)) => blocks.xmp.extend(xmp.as_bytes()),
+                        None => blocks.xmp.extend(body),
+                    },
                     "Creation Time" if &kind == b"tEXt" => {
                         blocks.creation_time = Some(body.to_vec());
                     }

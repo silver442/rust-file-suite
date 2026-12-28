@@ -36,7 +36,8 @@ pub struct WalkReport {
     /// Enlaces simbólicos y junctions que no se siguieron.
     pub links_skipped: usize,
     /// Archivos que solo están en la nube (OneDrive...): leerlos los descargaría.
-    pub cloud_skipped: usize,
+    /// No se pasan a `on_file`.
+    pub cloud_only: Vec<FileEntry>,
     /// Carpetas de cuarentena omitidas (las que tienen su marcador).
     pub quarantines_skipped: usize,
     pub cancelled: bool,
@@ -104,15 +105,18 @@ pub fn walk_files(
                 if !is_system_dir(&entry.file_name().to_string_lossy()) {
                     pending.push(entry.path());
                 }
-            } else if is_cloud_only(&meta) {
-                report.cloud_skipped += 1;
             } else if meta.is_file() {
-                on_file(FileEntry {
+                let file = FileEntry {
                     path: entry.path(),
                     size: meta.len(),
                     modified: meta.modified().ok(),
                     created: meta.created().ok(),
-                });
+                };
+                if is_cloud_only(&meta) {
+                    report.cloud_only.push(file);
+                } else {
+                    on_file(file);
+                }
             }
         }
     }

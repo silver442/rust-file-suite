@@ -3,6 +3,7 @@
 //!
 //! - [`intake`]: archivos y carpetas mezclados, con un id opaco por archivo.
 //! - [`inspector`]: informe de metadatos, sin modificar nada.
+//! - [`entries`]: cada campo y bloque de metadatos, y qué perfil lo quita.
 //! - [`metadata`]: perfiles de limpieza y qué se conserva en cada uno.
 //! - [`image_opt`] y [`pdf_opt`]: optimización en memoria, sin tocar el disco.
 //! - [`executor`]: vista previa de un archivo y ejecución por lotes.
@@ -14,6 +15,7 @@
 
 mod color;
 mod container;
+pub mod entries;
 pub mod executor;
 pub mod image_opt;
 pub mod inspector;
@@ -25,6 +27,7 @@ mod parallel;
 pub mod pdf_opt;
 
 pub use color::IccInfo;
+pub use entries::{Entry, Loss, Section, list_metadata};
 pub use executor::{
     BatchError, BatchSummary, Destination, ItemResult, Preview, Status, execute_batch, preview_item,
 };

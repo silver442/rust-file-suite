@@ -3,13 +3,14 @@
 use std::{fs, io};
 
 use common_core::{CancelToken, ProgressSink};
-use lopdf::Dictionary;
+use lopdf::{Dictionary, Object};
 use serde::Serialize;
 
 use crate::color::{self, IccInfo};
 use crate::container;
 use crate::image_opt::{dimensions, guarded};
 use crate::intake::{FileKind, Intake, IntakeItem, ItemId};
+use crate::jpeg;
 use crate::metadata::{Camera, ExifInfo, Gps};
 use crate::parallel;
 use crate::pdf_opt::{self, Loaded};
@@ -33,6 +34,8 @@ pub enum Badge {
     Rotated,
     Signed,
     Encrypted,
+    /// Solo está en la nube: no se leyó.
+    CloudOnly,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -78,11 +81,15 @@ pub struct ImageReport {
     /// Datos adjuntos tras el final de la imagen.
     pub trailing_bytes: usize,
     pub animated: bool,
+    /// Color de imprenta: no se recodifica.
+    pub cmyk: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfReport {
+    /// Versión del formato, p. ej. `1.7`.
+    pub version: String,
     pub pages: usize,
     pub title: Option<String>,
     pub author: Option<String>,
@@ -125,6 +132,11 @@ pub fn inspect_item(item: &IntakeItem) -> Report {
         badges: Vec::new(),
         content: Err(String::new()),
     };
+    if item.is_cloud_only() {
+        report.badges.push(Badge::CloudOnly);
+        report.content = Err("el archivo solo está en la nube y leerlo lo descargaría".into());
+        return report;
+    }
     let result = read(item).and_then(|data| {
         report.size = data.len() as u64;
         report.kind = container::sniff(&data).ok_or_else(unknown_format)?;
@@ -184,6 +196,7 @@ fn image(kind: FileKind, data: &[u8], badges: &mut Vec<Badge>) -> io::Result<Ima
         text_bytes: blocks.text_bytes(),
         trailing_bytes: blocks.trailer.len(),
         animated: blocks.animated,
+        cmyk: kind == FileKind::Jpeg && jpeg::frame(data).is_some_and(|f| f.components == 4),
     })
 }
 
@@ -207,6 +220,8 @@ fn pdf(data: &[u8], badges: &mut Vec<Badge>) -> io::Result<PdfReport> {
     let (images, image_bytes) = pdf_opt::image_weight(&doc);
     let author = text(b"Author");
     for (condition, badge) in [
+        // Una foto dentro del documento conserva su EXIF.
+        (pdf_opt::embedded_metadata(&doc).gps, Badge::Gps),
         (author.is_some(), Badge::Author),
         (xmp_bytes >= HEAVY, Badge::HeavyXmp),
         (signatures.signed, Badge::Signed),
@@ -215,7 +230,11 @@ fn pdf(data: &[u8], badges: &mut Vec<Badge>) -> io::Result<PdfReport> {
             badges.push(badge);
         }
     }
+    // La del catálogo, si está, sustituye a la de la cabecera.
+    let version = doc.catalog().and_then(|c| c.get_deref(b"Version", &doc)).and_then(Object::as_name);
+    let version = version.map_or_else(|_| doc.version.clone(), |v| String::from_utf8_lossy(v).into_owned());
     Ok(PdfReport {
+        version,
         pages: doc.page_iter().count(),
         title: text(b"Title"),
         author,
@@ -236,7 +255,7 @@ fn pdf(data: &[u8], badges: &mut Vec<Badge>) -> io::Result<PdfReport> {
 
 /// `D:20240506070809-06'00'` -> `2024-05-06 07:08:09`. Lo que no tenga ese
 /// formato se devuelve tal cual.
-fn pdf_date(text: &str) -> String {
+pub(crate) fn pdf_date(text: &str) -> String {
     let digits = text.strip_prefix("D:").unwrap_or(text);
     let digits: String = digits.chars().take_while(char::is_ascii_digit).collect();
     let part = |range: std::ops::Range<usize>| digits.get(range);
@@ -249,7 +268,6 @@ fn pdf_date(text: &str) -> String {
     }
     date
 }
-
 
 #[cfg(test)]
 mod tests {

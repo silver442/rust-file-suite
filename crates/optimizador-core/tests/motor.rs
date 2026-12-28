@@ -736,3 +736,190 @@ fn cancelar_a_mitad_del_lote_conserva_lo_terminado() {
         assert_eq!(fs::metadata(result.output.as_ref().unwrap()).unwrap().len(), result.final_size);
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn un_archivo_solo_en_la_nube_se_lista_pero_no_se_lee() {
+    let session = Session::new(&[("a.jpg", camera_jpeg(64, 48, 1)), ("sub_b.jpg", camera_jpeg(64, 48, 1))]);
+    // Lo mismo que marca OneDrive, sin necesitar la nube.
+    let done = std::process::Command::new("attrib").arg("+O").arg(session.path("a.jpg")).status();
+    assert!(done.unwrap().success());
+    for subfolders in [false, true] {
+        let mut intake = Intake::new();
+        let root = session.path("a.jpg").parent().unwrap().to_path_buf();
+        let report = intake.add(&[root, session.path("a.jpg")], subfolders, &CancelToken::new());
+        assert_eq!((report.added.len(), report.cloud_only, report.duplicates), (2, 1, 1), "{report:?}");
+        let item = intake.items().iter().find(|i| i.name() == "a.jpg").unwrap();
+        let report = inspect_item(item);
+        assert_eq!(report.badges, [Badge::CloudOnly]);
+        assert!(report.content.is_err());
+        assert!(preview_item(&intake, item.id, &Options::default()).is_err());
+        let summary = execute_batch(&intake, &[item.id], &Options::default(), &Destination::default(),
+            &mut NoProgress, &CancelToken::new()).unwrap();
+        assert_eq!(summary.results[0].status, Status::OmitidoNube);
+    }
+}
+
+// ------------------------------------------------- lista de metadatos
+
+fn metadata_of(data: &[u8], extension: &str) -> Vec<Entry> {
+    let session = Session::new(&[(&format!("x.{extension}"), data.to_vec())]);
+    list_metadata(&session.intake.items()[0]).unwrap()
+}
+
+/// Un PNG sin GPS ni cámara, con los bloques auxiliares más comunes.
+fn technical_png() -> Vec<u8> {
+    let zlib = |data: &[u8]| {
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut encoder, data).unwrap();
+        encoder.finish().unwrap()
+    };
+    let packed = |head: &[u8], data: &[u8]| [head, &zlib(data)].concat();
+    let xmp = b"<rdf:Description exif:GPSLatitude=\"19,30N\" dc:format=\"image/png\"/>";
+    let chunks: [(&[u8; 4], Vec<u8>); 11] = [
+        (b"tIME", vec![0x07, 0xE8, 5, 6, 7, 8, 9]),
+        (b"pHYs", [&2835u32.to_be_bytes()[..], &2835u32.to_be_bytes(), &[1]].concat()),
+        (b"iTXt", packed(b"XML:com.adobe.xmp\0\x01\0\0\0", xmp)),
+        (b"iTXt", "Description\0\0\0es\0\0Captura de pantalla — ñ".into()),
+        (b"zTXt", packed(b"Comment\0\0", b"texto comprimido")),
+        (b"tEXt", b"Creation Time\x002024-05-06".to_vec()),
+        (b"tEXt", b"Author\0Ana".to_vec()),
+        (b"iCCP", packed(b"P3\0\0", &display_p3())),
+        (b"gAMA", 45455u32.to_be_bytes().to_vec()),
+        (b"eXIf", exif_block(1)),
+        (b"prVt", vec![1; 40]),
+    ];
+    chunks.iter().fold(png(&photo(120, 80)), |png, (kind, body)| with_chunk(&png, kind, body))
+}
+
+fn full_jpeg() -> Vec<u8> {
+    let xmp = "http://ns.adobe.com/xap/1.0/\0<a dc:creator=\"Ana\" xmp:CreatorTool=\"Editor\"/>";
+    let iptc = b"Photoshop 3.0\x008BIM\x04\x04\0\0\0\0\0\x08\x1C\x02\x5A\0\x03Le\xF3";
+    let segments = [
+        (0xE1, [b"Exif\0\0", exif_block(1).as_slice()].concat()),
+        (0xE1, xmp.into()),
+        (0xE2, [b"ICC_PROFILE\0\x01\x01".as_slice(), &display_p3()].concat()),
+        (0xED, iptc.to_vec()),
+        (0xEB, b"Programa\0datos".to_vec()),
+        (0xFE, b"hola".to_vec()),
+    ];
+    [with_segments(&jpeg(&photo(208, 112), 92), &segments), vec![0; 100]].concat()
+}
+
+#[test]
+fn lista_todos_los_bloques_de_un_png() {
+    let entries = metadata_of(&technical_png(), "png");
+    let find = |section, id: &str| {
+        let found = entries.iter().find(|e| e.section == section && e.id == id);
+        found.unwrap_or_else(|| panic!("falta {id}: {entries:#?}"))
+    };
+    let value = |section, id| find(section, id).value.as_deref().unwrap();
+    use Section::*;
+    assert_eq!(value(Blocks, "tIME"), "2024-05-06 07:08:09 UTC");
+    assert_eq!(value(Blocks, "pHYs"), "72 × 72 ppp");
+    assert_eq!(value(Blocks, "gAMA"), "0.45455");
+    assert_eq!(value(Blocks, "zTXt:Comment"), "texto comprimido");
+    assert_eq!(value(Useful, "iTXt:Description"), "Captura de pantalla — ñ");
+    assert_eq!(value(Privacy, "tEXt:Author"), "Ana");
+    assert_eq!(value(Privacy, "gps"), "19.500000, -99.500000");
+    assert_eq!(value(Privacy, "xmp:exif:GPSLatitude"), "19,30N", "el XMP iba comprimido");
+    assert_eq!(value(Useful, "exif:Exif:9003"), "2024-05-06 07:08:09");
+    // Contenido, longitud, tipo y CRC.
+    assert_eq!(find(Blocks, "tIME").bytes, 7 + 12);
+    assert_eq!(find(Blocks, "eXIf".to_lowercase().as_str()).bytes, exif_block(1).len() + 12);
+    assert!(find(Blocks, "prVt").unread && !find(Blocks, "gAMA").unread);
+
+    // Sin nada personal también hay algo que contar.
+    let plain = with_chunk(&png(&photo(20, 20)), b"sRGB", &[0]);
+    let plain = metadata_of(&plain, "png");
+    assert_eq!(plain.len(), 1);
+    assert_eq!((plain[0].id.as_str(), plain[0].removed_by.len()), ("sRGB", 0));
+}
+
+/// Lo que se marca para quitar es justo lo que el motor quita.
+#[test]
+fn lo_anunciado_coincide_con_lo_que_se_quita() {
+    use std::collections::BTreeSet;
+    // Con texto real en el XMP y metadatos dentro de una foto incrustada.
+    let document = pdf(|doc| {
+        let photo = camera_jpeg(208, 112, 1);
+        doc.add_object(Stream::new(dictionary! { "Type" => "Metadata" }, b"<a dc:format=\"x\"/>".to_vec()));
+        let id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 208, "Height" => 112,
+                "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8, "Filter" => "DCTDecode",
+            },
+            photo,
+        ));
+        let page = doc.page_iter().next().unwrap();
+        doc.get_dictionary_mut(page).unwrap().set("Extra", id);
+    });
+    let with_exif = {
+        let image = webp(&photo(120, 80), 80.0);
+        let exif = exif_block(1);
+        let mut header = vec![0x08, 0, 0, 0];
+        header.extend(&119u32.to_le_bytes()[..3]);
+        header.extend(&79u32.to_le_bytes()[..3]);
+        let chunk = |kind: &[u8], body: &[u8]| {
+            let pad = &[0][..body.len() % 2];
+            [kind, &(body.len() as u32).to_le_bytes(), body, pad].concat()
+        };
+        let body =
+            [b"WEBP".as_slice(), &chunk(b"VP8X", &header), &image[12..], &chunk(b"EXIF", &exif), &chunk(b"XMP ", b"<a dc:creator='Ana'/>")]
+                .concat();
+        [b"RIFF".as_slice(), &(body.len() as u32).to_le_bytes(), &body].concat()
+    };
+    let ids = |entries: &[Entry]| -> BTreeSet<String> { entries.iter().map(|e| e.id.clone()).collect() };
+    let samples =
+        [(full_jpeg(), "jpg"), (technical_png(), "png"), (with_exif, "webp"), (document, "pdf")];
+    for (data, extension) in samples {
+        let session = Session::new(&[(&format!("x.{extension}"), data.clone())]);
+        let entries = metadata_of(&data, extension);
+        for profile in Profile::ALL {
+            let shrunk = ImageOptions { max_side: Some(60), ..Default::default() };
+            let to_webp = ImageOptions { to_webp: true, ..Default::default() };
+            let cases = [
+                (options(Mode::SoloMetadatos, profile), vec![]),
+                (options(Mode::SinPerdida, profile), vec![Loss::Repack]),
+                (Options { image: shrunk, ..options(Mode::WebLigero, profile) }, vec![Loss::Repack, Loss::Recode]),
+                (
+                    Options { image: to_webp, ..options(Mode::WebLigero, profile) },
+                    vec![Loss::Repack, Loss::Recode, Loss::Webp],
+                ),
+            ];
+            for (options, losses) in cases {
+                // La interfaz solo aplica `Webp` si el archivo cambia de formato.
+                let losses: Vec<_> =
+                    losses.into_iter().filter(|l| extension != "webp" || *l != Loss::Webp).collect();
+                let preview = session.preview(&options);
+                let after = metadata_of(&preview.data, if options.image.to_webp && extension != "pdf" { "webp" } else { extension });
+                let kept = |e: &&Entry| {
+                    !e.removed_by.contains(&profile) && !e.lost.iter().any(|l| losses.contains(l))
+                };
+                let mut expected: BTreeSet<String> =
+                    entries.iter().filter(kept).map(|e| e.id.clone()).collect();
+                let mut real = ids(&after);
+                // El codificador escribe su propio JFIF, y con «limpiar todo» el
+                // color se convierte a sRGB: eso la interfaz lo dice aparte.
+                for id in ["jfif", "icc", "icc:name", "gAMA"] {
+                    if options.mode == Mode::WebLigero {
+                        expected.remove(id);
+                        real.remove(id);
+                    }
+                }
+                assert_eq!(real, expected, "{extension} {options:?}");
+            }
+            if extension == "pdf" {
+                continue; // el peso del diccionario es aproximado
+            }
+            // Un bloque que se conserva a medias anuncia su tamaño real.
+            let preview = session.preview(&options(Mode::SoloMetadatos, profile));
+            let after = metadata_of(&preview.data, extension);
+            for entry in entries.iter().filter(|e| e.id == "exif") {
+                let size = after.iter().find(|e| e.id == "exif").map(|e| e.bytes);
+                let told = entry.shrinks.iter().find(|s| s.0 == profile).map(|s| s.1);
+                assert_eq!(told, size, "{extension} {profile:?}");
+            }
+        }
+    }
+}

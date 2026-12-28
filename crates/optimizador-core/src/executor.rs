@@ -58,6 +58,8 @@ pub enum Status {
     /// PDF con firma digital: modificarlo la invalidaría.
     OmitidoFirmado,
     OmitidoCifrado,
+    /// Solo está en la nube: leerlo lo descargaría.
+    OmitidoNube,
     Cancelado,
     Error,
 }
@@ -220,7 +222,7 @@ fn unchanged(item: &IntakeItem) -> io::Result<()> {
     if common_fs::is_unchanged(&item.path, item.size, item.modified)? {
         Ok(())
     } else {
-        Err(io::Error::other("el archivo cambió desde que se añadió a la lista"))
+        Err(io::Error::other("el archivo cambió desde que se añadió a la lista: quítalo y vuelve a añadirlo"))
     }
 }
 
@@ -228,6 +230,9 @@ fn unchanged(item: &IntakeItem) -> io::Result<()> {
 pub fn preview_item(intake: &Intake, id: ItemId, options: &Options) -> Result<Preview, String> {
     options.check()?;
     let item = intake.get(id).ok_or("el archivo ya no está en la lista")?;
+    if item.is_cloud_only() {
+        return Err("el archivo solo está en la nube y leerlo lo descargaría".into());
+    }
     let done = process(item, options, &CancelToken::new()).map_err(|e| e.to_string())?;
     let original_size = done.original.len() as u64;
     let (kind, data, pixels, removed) = match done.output {
@@ -366,6 +371,9 @@ fn run_item(
     cancel: &CancelToken,
     discard: Discard,
 ) -> io::Result<ItemResult> {
+    if item.is_cloud_only() {
+        return Ok(ItemResult::new(item, Status::OmitidoNube));
+    }
     let done = process(item, options, cancel)?;
     let mut result = ItemResult::new(item, done.status);
     result.notices = done.notices;
