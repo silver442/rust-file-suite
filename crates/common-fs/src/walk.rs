@@ -123,8 +123,9 @@ fn is_system_dir(name: &str) -> bool {
     ["$RECYCLE.BIN", "System Volume Information"].iter().any(|dir| name.eq_ignore_ascii_case(dir))
 }
 
+/// Solo está en la nube (OneDrive...): leerlo lo descargaría.
 #[cfg(windows)]
-pub(crate) fn is_cloud_only(meta: &fs::Metadata) -> bool {
+pub fn is_cloud_only(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     // FILE_ATTRIBUTE_OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
     const NOT_LOCAL: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
@@ -132,7 +133,7 @@ pub(crate) fn is_cloud_only(meta: &fs::Metadata) -> bool {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn is_cloud_only(_meta: &fs::Metadata) -> bool {
+pub fn is_cloud_only(_meta: &fs::Metadata) -> bool {
     false
 }
 

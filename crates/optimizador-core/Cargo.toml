@@ -1,0 +1,28 @@
+[package]
+name = "optimizador-core"
+description = "Motor que reduce el peso de imágenes y PDF, e inspecciona y limpia sus metadatos."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+common-core.workspace = true
+common-fs.workspace = true
+flate2.workspace = true
+image.workspace = true
+kamadak-exif.workspace = true
+libdeflater.workspace = true
+lopdf.workspace = true
+moxcms.workspace = true
+mozjpeg.workspace = true
+oxipng.workspace = true
+rayon.workspace = true
+serde.workspace = true
+webp.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+trash.workspace = true
+
+[lints]
+workspace = true

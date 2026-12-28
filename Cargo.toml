@@ -17,6 +17,15 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 imagesize = { version = "0.15.0", default-features = false, features = ["bmp", "gif", "heif", "jpeg", "png", "tiff", "webp"] }
 kamadak-exif = "0.6.2"
 rayon = "1.12.0"
+# Optimizador: todo compila con cargo y MSVC, sin NASM, CMake ni bibliotecas
+# instaladas. `mozjpeg`, `webp` y `libdeflater` traen su código C.
+flate2 = "1.1.11"
+libdeflater = "1.27.1"
+lopdf = { version = "0.48.0", default-features = false, features = ["rayon"] }
+mozjpeg = { version = "0.10.13", default-features = false }
+moxcms = "0.8.2"
+oxipng = { version = "10.2.1", default-features = false, features = ["parallel"] }
+webp = { version = "0.3.1", default-features = false }
 regex = "1.13.2"
 tempfile = "3.27.0"
 # Mínimo 5.4.2: es la versión que, si no puede reciclar un archivo, falla y lo
@@ -45,5 +54,11 @@ unsafe_code = "deny"
 blake3 = { opt-level = 3 }
 image = { opt-level = 3 }
 image-webp = { opt-level = 3 }
+libdeflate-sys = { opt-level = 3 }
+libwebp-sys = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+moxcms = { opt-level = 3 }
+mozjpeg-sys = { opt-level = 3 }
+oxipng = { opt-level = 3 }
 png = { opt-level = 3 }
 zune-jpeg = { opt-level = 3 }

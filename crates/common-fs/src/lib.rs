@@ -43,4 +43,6 @@ pub use quarantine::{
 };
 pub use recycle::{TrashReport, move_to_trash};
 pub use volumes::{DriveKind, VolumeInfo, list_volumes};
-pub use walk::{FileEntry, PathError, WalkReport, is_unchanged, real_path, walk_files};
+pub use walk::{
+    FileEntry, PathError, WalkReport, is_cloud_only, is_unchanged, real_path, walk_files,
+};
